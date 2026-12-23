@@ -124,6 +124,18 @@ Guest Windows 11 VM (interactive session)
 - `idleShutdownMinutes` 仅在无打开的 CUA channel 时生效，见上。
 - 已在 DSH 0.16.0（Windows 11 host）+ Windows 11 guest 上验证：真实 CUA 启动 ISE / 截图 / typeText、静默门控、自动启停、一键配置会话、卸载后宿主 CUA 恢复、重装后 VM CUA 恢复。更详细的验证与开发记录不在 npm 包内，保留在项目交付记录中。
 
+## 截图
+
+以下截图来自 DSH 0.16.0 的真实测试环境。
+
+「设置 → CUA 虚拟机」状态页：
+
+![设置 → CUA 虚拟机](assets/screenshots/cua-vm-settings.png)
+
+CUA 操作发生在 guest 内（宿主机界面不受影响）：
+
+![guest 内 PowerShell ISE](assets/screenshots/guest-ise.png)
+
 ## 开发
 
 本包为纯 ESM，无构建步骤；入口为 `index.mjs` / `api.mjs` / `client.js`。
