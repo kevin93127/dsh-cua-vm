@@ -50,6 +50,17 @@ const windowsGuidance = buildGuidance({
   inputGap: DEFAULT_INPUT_GAP,
 })
 
+let hostCuaLib = null
+let hostCuaConfig = null
+let hostImportError = null
+try {
+  hostCuaLib = await importFromAsar('dsh-cua-windows', 'lib', 'index.js')
+  hostCuaConfig = hostCuaLib.Config({})
+} catch (error) {
+  hostImportError = String(error?.stack || error)
+  console.error('[host-proto] host cua-windows import failed: ' + hostImportError)
+}
+
 const CAPABILITIES = {
   platform: 'windows',
   methods: ['getCapabilities', 'listApps', 'findApps', 'getApp', 'launchApp', 'activate', 'show', 'listWindows', 'getState',
@@ -110,11 +121,18 @@ export async function apply(ctx, rawConfig = {}) {
     log,
     idleShutdownMinutes: options.lifecycle.idleShutdownMinutes,
     shutdownOnDisable: options.lifecycle.shutdownOnDisable,
-    onReady: () => display.ensureVisible(),
+    onReady: () => {
+      // Never block opening the CUA channel on optional display/sync work.
+      void (async () => {
+        try { await display.ensureVisible() } catch (error) { log('display ensure failed: ' + (error?.message ?? error)) }
+        try { await shared.ensureGuestResolution?.() } catch (error) { log('guest resolution ensure failed: ' + (error?.message ?? error)) }
+        try { await shared.autoSyncShared?.() } catch (error) { log('shared folder auto sync failed: ' + (error?.message ?? error)) }
+      })()
+    },
     onStopping: () => display.hide(),
   })
 
-  const { vm: _vm, ssh: _ssh, guest: _guest, lifecycle: _lifecycle, display: _display, stateDir: _stateDir, logFile: _logFile, ...cuaRaw } = rawConfig ?? {}
+  const { vm: _vm, ssh: _ssh, guest: _guest, lifecycle: _lifecycle, display: _display, network: _network, guestSettings: _guestSettings, stateDir: _stateDir, logFile: _logFile, ...cuaRaw } = rawConfig ?? {}
   const config = CuaConfig({
     ...cuaRaw,
     helperPath: cuaRaw.helperPath ?? 'cua-vm://guest-helper',
@@ -178,6 +196,12 @@ export async function apply(ctx, rawConfig = {}) {
     },
   }
 
+  let vmFiber = null
+  let hostFiber = null
+  let protoMode = 'vm'
+  let protoError = null
+  let switching = null
+
   const checkGate = async () => {
     if (!cuaScope) return false
     if (installed) return true
@@ -202,7 +226,13 @@ export async function apply(ctx, rawConfig = {}) {
       lastLoggedFailure = ''
       try {
         if (!cuaScope) return false
-        installCua(cuaScope, config, backend)
+        if (!vmFiber) {
+          const ready = Promise.withResolvers()
+          const fiber = cuaScope.plugin((scope) => {
+            try { installCua(scope, config, backend); ready.resolve() } catch (error) { ready.reject(error) }
+          })
+          try { await ready.promise; vmFiber = fiber } catch (error) { try { await fiber.dispose() } catch {} ; throw error }
+        }
         installed = true
         shared.installed = true
         shared.installedAt = Date.now()
@@ -225,9 +255,60 @@ export async function apply(ctx, rawConfig = {}) {
     return checking
   }
 
+  const protoSwitchTo = async (target) => {
+    if (switching) return switching
+    switching = (async () => {
+      if (!['host', 'vm'].includes(target)) throw new Error('target must be host|vm')
+      if (target === protoMode) return shared.proto.state()
+      if (!cuaScope) throw new Error('cua scope unavailable')
+      protoError = null
+      writeLog('warn', '[host-proto] switching CUA target to ' + target)
+      if (target === 'host') {
+        if (!hostCuaLib) throw new Error('host cua-windows unavailable: ' + (hostImportError ?? 'unknown'))
+        if (hostFiber) return shared.proto.state()
+        if (vmFiber) { await vmFiber.dispose(); vmFiber = null }
+        installed = false
+        shared.installed = false
+        const ready = Promise.withResolvers()
+        const fiber = cuaScope.plugin(async (scope) => {
+          try { await hostCuaLib.apply(scope, hostCuaConfig); ready.resolve() } catch (error) { ready.reject(error) }
+        })
+        try { await ready.promise } catch (error) {
+          try { await fiber.dispose() } catch {}
+          protoError = String(error?.stack || error)
+          installed = false
+          throw error
+        }
+        hostFiber = fiber
+        installed = true
+        shared.installed = true
+        shared.installedAt = Date.now()
+        shared.lastError = null
+        protoMode = 'host'
+        writeLog('info', '[host-proto] host cua-windows provider installed')
+      } else {
+        if (hostFiber) { try { await hostFiber.dispose() } catch (error) { writeLog('warn', '[host-proto] host dispose: ' + (error?.message ?? error)) } hostFiber = null }
+        installed = false
+        shared.installed = false
+        const ok = await checkGate()
+        if (!ok) throw new Error('VM provider reinstall failed: ' + (shared.lastError ?? 'unknown'))
+        protoMode = 'vm'
+        installed = true
+        shared.installed = true
+        writeLog('info', '[host-proto] VM provider reinstalled')
+      }
+      return shared.proto.state()
+    })().finally(() => { switching = null })
+    return switching
+  }
+  shared.proto = {
+    state: () => ({ mode: protoMode, vm: Boolean(vmFiber), host: Boolean(hostFiber), hostAvailable: Boolean(hostCuaLib), error: protoError, switching: Boolean(switching) }),
+    switchTo: protoSwitchTo,
+  }
+
   const initial = Promise.withResolvers()
 
-  ctx.inject(['computerUse', 'cuaEnabled'], (scope) => {
+  ctx.inject(['computerUse', 'cuaEnabled', 'tools', 'systemPrompt', 'subprocess', 'agents'], (scope) => {
     cuaScope = scope
     shared.providerActive = true
     shared.installed = false
@@ -243,6 +324,8 @@ export async function apply(ctx, rawConfig = {}) {
       shared.checkGate = null
       clearPoll()
       installed = false
+      vmFiber = null
+      hostFiber = null
       void display.hide()
     }, 'cua-vm: cua activation')
 

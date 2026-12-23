@@ -2,12 +2,20 @@
 
 把 DeepSeek Harness（DSH）的「自动电脑操作（Computer Use）」限定在一台独立的 Windows 10/11 Hyper-V 虚拟机里的 DSH 插件。
 
-CUA 的截图、UIA、鼠标、键盘与剪贴板全部发生在 guest；插件用 VM 后端的 `cua-vm` 替换 DSH 内置的宿主 `cua-windows`，并**永不回退到宿主机 CUA**。
+CUA 的截图、UIA、鼠标、键盘与剪贴板默认全部发生在 guest；插件用 VM 后端的 `cua-vm` 替换 DSH 内置的宿主 `cua-windows`，**默认永不回退到宿主机 CUA**。0.2.3 起包含实验性的宿主切换调试接口（仅用于真实环境验证，尚未接入任务级自动路由）。
 
 - 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
 - 显示名称：插件页中文 `CUA 虚拟机 (dsh-cua-vm)`、英文 `CUA VM (dsh-cua-vm)`；配置页 `CUA 虚拟机`
-- 当前版本：`0.2.2`
+- 当前版本：`0.2.3`（宿主切换验证版）
+
+## 0.2.3 更新
+
+- **能力配置项**：guest 分辨率自动跟随/手动覆盖、联网代理（直连/宿主代理/自定义）、guest 环境（关闭 UAC 开关、时区跟随/自定义）、共享文件夹（SSH 双向同步，默认关闭）、VM 生命周期设置、doctor 资源告警；详见下文。
+- **guest agent 多客户端修复**：`dsh-cua-windows.exe` 为每用户会话单实例，helper 是共享的；`guest/agent.mjs` 改为客户端引用计数，只有最后一个客户端退出才发送 close/关闭 helper，避免一个客户端退出踢断其他客户端（如真实 desktop 与测试 host 同时使用）。
+- **显示/CUA 解耦**：`onReady` 中的窗口显示、guest 分辨率与自动共享同步改为后台执行，不阻塞 CUA 通道建立。
+- **实验性宿主切换调试接口（仅验证用）**：`POST /api/cua-vm` 支持 `action:'host-proto'`（`target:'host'|'vm'`）在 VM provider 与宿主 `cua-windows` provider 之间热切换；`host-proto-session` / `host-proto-read` 仅用于测试会话。**这不是最终的任务级自动切换**：没有自动目标判断、确认弹窗、租约/自动回切、跨会话守卫；默认仍为 VM，不会自动切换或回退宿主。正式自动切换在验证通过后再实现。
+- 说明：`guest/agent.mjs` 需更新到 guest `C:\cua-vm\agent.mjs` 并重启 `DSH-CUA-VM-Agent` 才会生效（当前测试 VM 已更新）。
 
 ## 特性
 
@@ -47,7 +55,7 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 
 - Host：Windows 11 x64（DSH Desktop 官方支持、已实测）；Windows 10 2004+ x64 为 best-effort（host 侧只用 Hyper-V/OpenSSH/PowerShell/Win32，未在 Win10 host 实测）。已启用 Hyper-V；DSH 进程有管理员权限（启动 VM、读取 Hyper-V 状态）。
 - VM：默认名称 `DSH-CUA-PoC`（Gen2、vTPM、Secure Boot、建议 4 vCPU / 3–8 GB 动态内存）；可重启，无需开机即用。
-- 网络：专用 Hyper-V Internal vSwitch（默认 `DSH-CUA-Internal`）；host `192.168.250.1/24`，guest 静态 `192.168.250.10/24`；guest 无网关、无外网；不共享剪贴板/磁盘/USB/音频。
+- 网络：专用 Hyper-V Internal vSwitch（默认 `DSH-CUA-Internal`）；host `192.168.250.1/24`，guest 静态 `192.168.250.10/24`；**默认 host-only、无网关无外网**；设置页可选开启「允许 VM 访问互联网（NAT）」开关；不共享剪贴板/磁盘/USB/音频。
 - Guest：**Windows 10 2004 及以上（build 19041+）或 Windows 11 x64**；本地用户 `cua` 自动登录到桌面且不自动锁屏；已安装 OpenSSH Server（只允许 host key / host IP）；`C:\cua-vm\` 下准备好 Node、与宿主同版本的 `dsh-cua-windows` helper 及本插件 `guest/` 文件；计划任务在 `cua` 登录时启动隐藏 agent。
 - Host 密钥：`$DSH_HOME\cua-vm\ssh\id_ed25519` 与 `known_hosts`（默认路径，可由配置覆盖）。
 
@@ -81,8 +89,87 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 - 「刷新状态」：重新执行一次完整的门控检查 / VM 状态 / guest 在线检测（设置页也会每 15 秒自动复检）；
 - **「一键配置 CUA 虚拟机」**：新建并打开标题为「配置 CUA 虚拟机」的会话，自动发送配置指南与只读体检命令，由该会话运行体检、写 `setup-report.md`，并只补齐缺失项。配置完成后设置页最多十几秒复检并自动挂载 provider。
 - 当 VM 已配置完成且「自动电脑操作」已开启时，一键配置按钮**置灰并显示「VM 环境已就绪」**，不可点击；若 VM 已就绪但前置开关关闭，按钮显示「VM 已就绪（待开启自动电脑操作）」并保持置灰，顶部告警提示去插件页开启。环境变化后可用「刷新状态」重新检测（或等待 15 秒自动复检）。只有未配置、不可用或 guest agent 尚不可达时才可重新运行一键配置。
+- **VM 联网（NAT 外网，默认关闭）**：设置页开关直接生效。打开「允许 VM 访问互联网（NAT）」会立即在宿主创建 WinNAT `DSH-CUA-NAT`（192.168.250.0/24），并给 guest 配置默认网关 `192.168.250.1` 与 DNS `223.5.5.5` / `1.1.1.1`，随后做 HTTPS 连通性验证；关闭立即移除 NAT 并清除 guest 网关/DNS，恢复 host-only。启用后一键配置会带上联网体检（`-Internet`）并在缺失时幂等修复；关闭时保持 host-only。
+- **联网方式**：直连 NAT（默认）/ 跟随 host 系统代理 / 自定义 `host:port`。跟随 host 代理时，若代理监听在宿主回环地址（当前为 `127.0.0.1:4780`），宿主会创建仅供 guest 访问的转发 `192.168.250.1:47800`，并在 guest 设置 WinINET 代理；关闭联网时一起撤销。
+- **guest 分辨率**：默认「自动（跟随窗口模式）」；适配副屏时按副屏自动选最接近的可用模式（当前副屏 3120×2080 → 2560×1600），固定角落/窗口关闭时默认 1920×1080；也可手动选 1600×900 / 1920×1080 / 2560×1600。设置立即在 guest 的交互 console 会话生效。
+- **guest 环境**：可关闭 guest UAC（默认关闭；仅把 `EnableLUA` 设为 0，**重启 guest 后生效**；开启后 CUA 可操作提权流程，但 guest 内管理员应用可静默提权）；guest 时区可跟随 host 或填写 Windows 时区 ID（`tzutil` 立即生效）。
+- **共享文件夹（默认关闭）**：host `$DSH_HOME\cua-vm\shared` ↔ guest `C:\cua-vm\shared`；通过 SSH/SCP 双向同步，提供「同步到 guest」「从 guest 取回」按钮；可勾选 CUA 通道就绪时自动同步 host→guest。不使用 SMB，不暴露其他 host 文件。
+- **VM 生命周期**：设置页可调空闲自动关机（不自动 / 15 / 30 / 60 分钟）、首次 CUA 调用自动启动、停用/卸载插件时关闭 VM；改动即时生效并保存到 `guest.json`，优先于 profile 配置。
 
 该会话使用 host 终端/文件工具，不使用 CUA。不是全程无人值守：管理员/UAC、重启、ISO/授权、guest 锁屏都需要用户确认。
+
+## VM 联网（NAT，默认关闭）
+
+- 默认关闭：guest 只在 `192.168.250.0/24` 内网，无默认网关、无 DNS、无法访问公网。
+- 需要网页操作时，在「设置 → CUA 虚拟机 → VM 联网（NAT 外网）」打开开关；开关立即调用 `scripts/cua-vm-network.ps1 -Action enable`，无需再点一键配置：
+  - 宿主创建 WinNAT（默认名 `DSH-CUA-NAT`、前缀 `192.168.250.0/24`；需要管理员权限）；
+  - guest 设置默认网关 `192.168.250.1`、DNS `223.5.5.5,1.1.1.1`；
+  - guest 请求 HTTPS 测试页，成功才把开关保存为开启。
+- 关闭开关立即执行 `-Action disable`：移除 WinNAT、清除 guest 默认网关/DNS，恢复 host-only。VM 处于 Off 时拒绝开启并提示先启动 VM；关闭时仍会移除宿主 NAT（guest 配置在下次启动后可视需要重试）。
+- 一键配置会话在开关开启时运行 `cua-vm-doctor.ps1 -Internet`，检查 `host.networkNat`、`guest.defaultGateway`、`guest.dns`、`guest.internet`；缺失时按指南调用幂等 enable 修复。
+- **安全影响**：开启联网后 guest 获得公网出站能力，原 host-only 网络隔离被削弱；DNS 使用公共解析。请只在需要网页操作时开启，用完后关闭。默认仍为关闭。
+
+### 联网方式与代理
+
+联网卡片中可选择「联网方式」并点「应用联网方式」：
+
+| 方式 | 行为 |
+|---|---|
+| 直连 NAT（默认） | guest 直接走宿主 WinNAT，不设置 guest 系统代理 |
+| 跟随 host 系统代理 | 读取 host 当前 WinINET `ProxyEnable/ProxyServer`；若为 `127.0.0.1:<port>` 等回环地址，宿主通过 `netsh interface portproxy` 在 `192.168.250.1:47800` 转发到该回环端口，并加只允许 guest IP 的防火墙规则；guest 设置 WinINET 代理 `192.168.250.1:47800`、绕过 `192.168.250.*`。关闭联网时删除 portproxy/防火墙规则并清除 guest 代理 |
+| 自定义代理 | guest 直接使用填写的 `host:port`；不自动做宿主转发，需保证该代理对 guest 可达 |
+
+代理仅在打开联网总开关后生效；修改代理模式会按当前总开关状态重新应用（关闭状态时只保存，不创建 NAT/转发）。当前宿主系统代理为 `127.0.0.1:4780` 时已实测跟随模式 `https://www.baidu.com/` 返回 200；若 host 代理需要认证或自定义证书，仍受代理自身限制。
+
+### guest 分辨率与 VM 视频模式
+
+- 默认「自动（跟随窗口模式）」：窗口模式为适配副屏且窗口可见时，选择不超过所选副屏像素、宽高比最接近的 guest 模式（当前副屏 3120×2080 → 2560×1600；会有少量留边）；固定角落或窗口关闭时使用 1920×1080（16:9）。手工选择后会覆盖自动结果。
+- 分辨率切换通过**一次性交互式计划任务**在 guest 的 `cua` console 会话执行 `ChangeDisplaySettingsEx`（SSH 会话的 `WinDisc 1024×768` 是非交互桩显示，不代表 CUA 实际桌面）；SSH 状态读取 `Win32_VideoController` 的真实分辨率。实测 1600×900、1920×1080、2560×1600 在线切换成功，持久化。
+- **前提**：guest 视频模式需允许目标分辨率。若目标模式不可用，先关闭 VM，在管理员 PowerShell 执行：
+  ```powershell
+  Set-VMVideo -VMName "DSH-CUA-PoC" -ResolutionType Maximum -HorizontalResolution 2560 -VerticalResolution 1600
+  ```
+  再启动 VM。当前测试 VM 已设置为此模式（`Get-VMVideo` 可查）。
+- VM Off 时修改分辨率会保存设置并提示失败，待 VM 就绪/下次 CUA 通道建立时重试；`doctor -GuestResolution "1920x1080"` 会校验。
+
+## guest 环境、共享文件夹与生命周期
+
+### guest UAC（默认关闭此功能 = UAC 保持开启）
+
+- 设置页「关闭 guest UAC（允许管理员进程静默提权）」默认关闭。关闭时：UAC 安全桌面上的提权提示 CUA 无法操作，需要你通过「VM 可视化」窗口人工确认，或避免触发 UAC。
+- 开启后：仅把 guest 注册表 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA` 设为 0；**必须重启 guest 才生效**。重启后 guest 内管理员应用不再弹 UAC，任何已授权应用可静默提权；只应在隔离 VM 场景按需开启，用完可关闭并重启恢复。插件不会自动重启 guest。
+- 一键配置在开关开启时带 `-ExpectUacOff` 运行 doctor；发现 `EnableLUA=1` 会在报告指出需重启 guest（重启前需用户同意）。
+
+### guest 时区与语言
+
+- guest 时区可选「跟随 host 时区」或「自定义时区」（填 Windows 时区 ID，如 `China Standard Time`、`UTC`、`Tokyo Standard Time`）；通过 `tzutil /s` 立即生效。语言、输入法、区域格式不自动修改，需在 guest 内手动设置。
+
+### 共享文件夹（默认关闭）
+
+- 打开设置页「启用共享文件夹」后：host 目录 `$DSH_HOME\cua-vm\shared`、guest 目录 `C:\cua-vm\shared`。
+- 「同步到 guest」把 host 目录打包为 zip，经 SCP 上传到 guest 并解压覆盖；「从 guest 取回」反向打包下载并解压到 host 目录。只复制/覆盖文件，不同步删除；仅操作该目录，不暴露 host 其他文件或磁盘。
+- 可勾选「每次 CUA 通道就绪时自动同步 host→guest」；当前实现是在 provider `onReady`/新 CUA 通道建立时触发，不是每次模拟输入前都同步；同步是异步的，重要文件请先点「同步到 guest」并等成功提示。
+- 不使用 SMB、不需要账号密码；依赖已有 SSH key 与 `scp.exe`。VM Off 时同步会返回错误。
+
+### VM 生命周期
+
+- 空闲自动关机：`不自动关机（默认）` / `15 分钟` / `30 分钟` / `1 小时`；仅在没有 CUA 通道打开时按 `lastActivity` 判断。
+- 「首次 CUA 调用自动启动 VM」与「停用/卸载插件时关闭 VM」：默认均开启。设置页更改即时更新当前 lifecycle 并保存到 `$DSH_HOME\cua-vm\guest.json`，优先于 profile 配置。
+- 注意：profile 配置（如 `cordis.patch.yml` 的 `idleShutdownMinutes: 15`）在用户未于设置页修改并保存前仍会生效；若 VM 反复在空闲后被关机，可在设置页设为「不自动关机」并保存。
+
+### 体检与资源告警
+
+- `cua-vm-doctor.ps1` 新增 `-GuestResolution "WxH"`、`-ExpectUacOff` 参数；分别在 VM Running 时检查 `guest.resolution`、`guest.uac`。`vm.resources` 为 warning 级：检查 vCPU、启动/最大内存、VHDX 容量及 guest C: 剩余空间（<4 vCPU、<4 GB 启动内存或 guest 剩余 <10 GB 时告警，不阻塞 ready）。
+- 资源只能由 Hyper-V 调整，插件不自动修改现有 VM 的 CPU/内存/磁盘；一键配置在存在 guest 分辨率/UAC 目标时会给出体检与修复命令。
+
+### 未纳入/有意边界（仅文档）
+
+- **保持唤醒/不锁屏/不休眠**：本次不做；当前 AC 策略已不关屏/不休眠，DC 策略仍可能关屏/睡眠；VM 无人在座位前，请避免依赖屏保/锁屏策略，必要时在 guest 内自行调整。
+- **host 浏览器 Profile 导入**：不做；guest 浏览器 profile 自身持久化，在 guest 内登录一次即可保留；不搬运 host 的 cookie/密码/扩展。
+- **host↔guest 剪贴板共享**：不做；guest 内复制粘贴与 CUA `paste(text)` 正常，host 与 guest 剪贴板隔离。跨机文字请发到对话或通过共享文件传递。
+- **语言/输入法/区域格式**：不自动同步；在 guest 内手动设置。
+- **宿主应用/宿主文件**：CUA 仍只操作 guest；host 文件通过共享文件夹显式交换，不能直接浏览 host 磁盘。
+- `frame-forwarding` / `app-cast` / `cua-animations` 为宿主屏幕预览功能，插件禁用；用「VM 可视化」窗口查看 guest。
 
 ## VM 可视化（宿主窗口，默认关闭）
 
@@ -147,7 +234,8 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 ## 安全说明
 
 - CUA 的目标仅为 guest；host 的窗口、鼠标、键盘、剪贴板不参与 CUA。
-- Guest 网络为 host-only 内部网段，不提供外网；SSH 仅使用 ed25519 key，`known_hosts` 严格校验；不启用 VM 增强会话/剪贴板共享/RDP。
+- Guest 网络默认为 host-only 内部网段，不提供外网；只有用户在设置页明确打开「允许 VM 访问互联网（NAT）」开关后才会创建宿主 WinNAT 并配置 guest 网关/DNS；关闭开关即恢复 host-only。SSH 仅使用 ed25519 key，`known_hosts` 严格校验；不启用 VM 增强会话/剪贴板共享/RDP。
+- 可选的 guest 代理模式会在宿主创建仅 guest 可访问的 portproxy/防火墙规则；共享文件夹只同步一个明确目录；关闭 guest UAC 会允许 guest 内管理员应用静默提权——这些都需要显式开关，默认关闭。
 - VM 可视化窗口默认关闭；开启后 guest 画面会出现在宿主桌面（截屏/共享会暴露），VMConnect 窗口可交互，且首次显示会抢占一次焦点。
 - 需要管理员权限的操作（Hyper-V 启停、配置引导中的部分步骤）会明确说明；不会静默重启、下载 ISO 或扩大权限。
 - 插件不会修改 DSH 安装包 `app.asar`；运行时从 DSH 安装资源动态加载 `dsh-cua` 模块与 `dsh-cua-windows` helper。

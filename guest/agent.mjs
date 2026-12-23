@@ -2,10 +2,10 @@
  * DSH CUA VM guest agent.
  *
  * Runs inside the VM's interactive desktop session (started at logon).
- * It owns the single dsh-cua-windows helper service and exposes a local named
- * pipe. The host-side bridge (started by ssh) attaches to this pipe and relays
- * raw CUA helper JSONL after an initial open message containing the helper
- * hello config.
+ * dsh-cua-windows.exe is single-instance per interactive user session, so all
+ * host bridges share one helper. Clients are reference-counted: only the last
+ * client leaving sends close; an intermediate client only closes its own
+ * helper socket.
  */
 import { spawn } from 'node:child_process'
 import net from 'node:net'
@@ -33,6 +33,7 @@ const sha256File = (file) => crypto.createHash('sha256').update(fs.readFileSync(
 
 let helper = null
 let helperStarting = null
+let helperUsers = 0
 let stopping = false
 
 function withTimeout(promise, ms, label) {
@@ -178,6 +179,7 @@ async function handleClient(socket, n) {
   let state = null
   let closeTimer = null
   let closed = false
+  let usingHelper = false
 
   const stopHelper = () => {
     if (closed) return
@@ -190,6 +192,13 @@ async function handleClient(socket, n) {
     }
   }
 
+  const releaseClient = () => {
+    if (!usingHelper) return false
+    usingHelper = false
+    helperUsers = Math.max(0, helperUsers - 1)
+    return helperUsers === 0
+  }
+
   try {
     const iterator = socket[Symbol.asyncIterator]()
     const first = await readLineFrom(iterator, 15000, sessionId + ' open')
@@ -200,6 +209,8 @@ async function handleClient(socket, n) {
     if (open.type !== 'open') { log(sessionId, 'unexpected open type', open.type); socket.destroy(); return }
 
     const h = await ensureHelper()
+    helperUsers += 1
+    usingHelper = true
     helperSock = await connectEndpoint(h.endpoint)
     helperSock.on('error', (error) => log(sessionId, 'helper socket error', error.message))
 
@@ -230,8 +241,9 @@ async function handleClient(socket, n) {
       log(sessionId, 'client read error', error.message)
     }
     log(sessionId, 'client input ended')
-    stopHelper()
-    await Promise.race([state.outClosed, new Promise((r) => setTimeout(r, 4500))])
+    const last = releaseClient()
+    if (last) stopHelper()
+    await Promise.race([state.outClosed, new Promise((r) => setTimeout(r, last ? 4500 : 300))])
   } catch (error) {
     log(sessionId, 'channel error', error.message)
     try { if (helperSock && !helperSock.destroyed) helperSock.destroy() } catch {}
@@ -239,6 +251,10 @@ async function handleClient(socket, n) {
   } finally {
     clearTimeout(closeTimer)
     try { if (helperSock && !helperSock.destroyed) helperSock.destroy() } catch {}
+    if (usingHelper) {
+      const lastClient = releaseClient()
+      if (lastClient && !closed) { try { helperSock?.write('{"type":"close"}\n') } catch {} }
+    }
     try { if (!socket.destroyed) socket.end() } catch {}
   }
 }

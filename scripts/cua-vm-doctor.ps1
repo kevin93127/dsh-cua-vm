@@ -14,7 +14,11 @@ param(
   [string]$SshUser = 'cua',
   [string]$KeyFile = $(if ($env:DSH_HOME) { Join-Path $env:DSH_HOME 'cua-vm\ssh\id_ed25519' } else { Join-Path $env:APPDATA 'dsh-desktop\harness\cua-vm\ssh\id_ed25519' }),
   [string]$KnownHostsFile = $(if ($env:DSH_HOME) { Join-Path $env:DSH_HOME 'cua-vm\ssh\known_hosts' } else { Join-Path $env:APPDATA 'dsh-desktop\harness\cua-vm\ssh\known_hosts' }),
-  [string]$SshExe = 'C:\Windows\System32\OpenSSH\ssh.exe'
+  [string]$SshExe = 'C:\Windows\System32\OpenSSH\ssh.exe',
+  # When the settings-page internet switch is on, network checks become required.
+  [switch]$Internet,
+  [string]$GuestResolution = '',
+  [switch]$ExpectUacOff
 )
 
 $ErrorActionPreference = 'Continue'
@@ -63,6 +67,32 @@ try {
   Add-Check 'hyperv.vm' $false ("VM '$VmName' not found or Hyper-V unavailable: " + $msg)
 }
 
+$networkStatus = $null
+$networkError = $null
+if ($Internet) {
+  $networkScript = Join-Path $PSScriptRoot 'cua-vm-network.ps1'
+  if (Test-Path -LiteralPath $networkScript) {
+    try {
+      $netOut = & 'powershell.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $networkScript -Action status -VmName $VmName -SshHost $SshHost -SshPort $SshPort -SshUser $SshUser -KeyFile $KeyFile -KnownHostsFile $KnownHostsFile -SshExe $SshExe 2>&1 | Out-String
+      $netLine = @($netOut -split "`r?`n" | Where-Object { $_.Trim().StartsWith('{') }) | Select-Object -Last 1
+      if ($netLine) { $networkStatus = $netLine.Trim() | ConvertFrom-Json } else { $networkError = ($netOut.Trim() -replace '\s+', ' ') }
+    } catch { $networkError = $_.Exception.Message }
+  } else { $networkError = "network helper not found: $networkScript" }
+}
+
+$guestSettingsStatus = $null
+$guestSettingsError = $null
+if (($GuestResolution -or $ExpectUacOff) -and $vmState -eq 'Running') {
+  $guestSettingsScript = Join-Path $PSScriptRoot 'cua-vm-guest-settings.ps1'
+  if (Test-Path -LiteralPath $guestSettingsScript) {
+    try {
+      $gsOut = & 'powershell.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $guestSettingsScript -Action status -VmName $VmName -SshHost $SshHost -SshPort $SshPort -SshUser $SshUser -KeyFile $KeyFile -KnownHostsFile $KnownHostsFile -SshExe $SshExe 2>&1 | Out-String
+      $gsLine = @($gsOut -split "`r?`n" | Where-Object { $_.Trim().StartsWith('{') }) | Select-Object -Last 1
+      if ($gsLine) { $guestSettingsStatus = $gsLine.Trim() | ConvertFrom-Json } else { $guestSettingsError = ($gsOut.Trim() -replace '\s+', ' ') }
+    } catch { $guestSettingsError = $_.Exception.Message }
+  } else { $guestSettingsError = "guest settings helper not found: $guestSettingsScript" }
+}
+
 if ($vmState -eq 'Running') {
   # 3. SSH material and guest agent reachability
   Add-Check 'ssh.executable' (Test-Path -LiteralPath $SshExe) $SshExe
@@ -99,11 +129,87 @@ if ($vmState -eq 'Running') {
       Add-Check 'guest.basicSession' $false $_.Exception.Message 'warn'
     }
   }
+  if ($Internet) {
+    if ($null -ne $networkStatus) {
+      $nat = $networkStatus.nat
+      Add-Check 'host.networkNat' ($nat.ok -eq $true) ("WinNAT " + [string]$nat.name + " -> " + $(if ($nat.present) { [string]$nat.prefix } else { [string]$nat.error })) 'error'
+      $g = $networkStatus.guest
+      Add-Check 'guest.defaultGateway' ($g.gatewayOk -eq $true) ("default gateway -> " + $(if ($g.gateway) { [string]$g.gateway } else { 'missing (expects 192.168.250.1)' })) 'error'
+      Add-Check 'guest.dns' ($g.dnsOk -eq $true) ("DNS -> " + $(if ($g.dns) { @($g.dns) -join ', ' } else { 'missing' })) 'error'
+      $inet = $g.internet
+      $inetDetail = if ($inet -and $inet.ok -eq $true) { "HTTPS " + [string]$inet.status + " -> " + [string]$networkStatus.testUrl } elseif ($inet -and $inet.error) { "HTTPS " + [string]$inet.error } else { 'internet test not available' }
+      Add-Check 'guest.internet' ($inet -and $inet.ok -eq $true) $inetDetail 'error'
+    } else {
+      Add-Check 'host.networkNat' $false ('network status helper failed: ' + [string]$networkError) 'error'
+      Add-Check 'guest.internet' $false ('network status helper failed: ' + [string]$networkError) 'error'
+    }
+  }
+  if ($GuestResolution -or $ExpectUacOff) {
+    if ($null -ne $guestSettingsStatus -and $guestSettingsStatus.ok -eq $true) {
+      $gg = $guestSettingsStatus.guest
+      if ($GuestResolution) {
+        $actualRes = ([string]$gg.width + 'x' + [string]$gg.height)
+        Add-Check 'guest.resolution' ($actualRes -eq $GuestResolution) ("current " + $actualRes + " (expected " + $GuestResolution + ")") 'error'
+      }
+      if ($ExpectUacOff) {
+        Add-Check 'guest.uac' ([int]$gg.enableLua -eq 0) ("EnableLUA=" + [string]$gg.enableLua + " (0 = UAC off; a guest reboot is required after changing it)") 'error'
+      }
+    } else {
+      if ($GuestResolution) { Add-Check 'guest.resolution' $false ('guest settings helper failed: ' + [string]$guestSettingsError) 'error' }
+      if ($ExpectUacOff) { Add-Check 'guest.uac' $false ('guest settings helper failed: ' + [string]$guestSettingsError) 'error' }
+    }
+  }
 } elseif ($vmState -eq 'Off' -or $vmState -eq 'Saved' -or $vmState -eq 'Paused') {
   $warnings += "VM is currently $vmState. This is allowed: the plugin auto-starts it on the first CUA call. Re-run the doctor after starting it if you want a live guest-agent check."
+  if ($Internet) {
+    if ($null -ne $networkStatus) {
+      $nat = $networkStatus.nat
+      Add-Check 'host.networkNat' ($nat.ok -eq $true) ("WinNAT " + [string]$nat.name + " -> " + $(if ($nat.present) { [string]$nat.prefix } else { [string]$nat.error })) 'error'
+      $warnings += "VM is $vmState; guest gateway/DNS/internet access was not verified. Start the VM and re-run doctor (or toggle the internet switch after the VM starts)."
+    } else {
+      Add-Check 'host.networkNat' $false ('network status helper failed: ' + [string]$networkError) 'error'
+    }
+  }
+  if ($GuestResolution -or $ExpectUacOff) {
+    $warnings += "VM is $vmState; guest resolution/UAC settings were not verified. Start the VM and re-run doctor."
+  }
 } elseif ($null -ne $vmState) {
   $warnings += "VM state is $vmState; expected Running, Off, Saved or Paused."
 }
+
+# Resource guidance is non-blocking: insufficient resources slow CUA but are
+# not a configuration error.
+try {
+  Import-Module Hyper-V -ErrorAction SilentlyContinue
+  $vmInfo = Get-VM -Name $VmName -ErrorAction SilentlyContinue
+  if ($null -ne $vmInfo) {
+    $cpu = [int]$vmInfo.ProcessorCount
+    $memStartGb = [math]::Round([double]$vmInfo.MemoryStartup / 1GB, 1)
+    $memMaxGb = [math]::Round([double]$vmInfo.MemoryMaximum / 1GB, 1)
+    $detail = "$cpu vCPU, memory start $memStartGb GB" + $(if ($vmInfo.DynamicMemoryEnabled) { " / max $memMaxGb GB dynamic" } else { '' })
+    $resourceOk = ($cpu -ge 4) -and ($memStartGb -ge 4)
+    $vhd = $null
+    try {
+      $hd = Get-VMHardDiskDrive -VMName $VmName -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($hd -and $hd.Path) { $vhd = Get-VHD -Path $hd.Path -ErrorAction SilentlyContinue }
+      if ($vhd) { $detail += ", VHDX " + [math]::Round([double]$vhd.Size / 1GB, 0) + " GB max" }
+    } catch {}
+    $freeGb = $null
+    if ($vmState -eq 'Running' -and (Test-Path -LiteralPath $SshExe) -and (Test-Path -LiteralPath $KeyFile) -and (Test-Path -LiteralPath $KnownHostsFile)) {
+      try {
+        $diskEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("[Console]::Out.Write([math]::Round((Get-PSDrive C).Free/1GB,1))"))
+        $diskOut = & $SshExe -i $KeyFile -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KnownHostsFile" -o ConnectTimeout=6 -o LogLevel=ERROR -p ([string]$SshPort) "$SshUser@$SshHost" "powershell.exe -NoProfile -NonInteractive -EncodedCommand $diskEnc" 2>&1 | Out-String
+        $diskMatch = [regex]::Match($diskOut, '(\d+(?:\.\d+)?)\s*$')
+        if ($diskMatch.Success) { $freeGb = [double]$diskMatch.Groups[1].Value }
+      } catch {}
+    }
+    if ($null -ne $freeGb) { $detail += ", guest C: free $freeGb GB" }
+    if ($cpu -lt 4) { $warnings += "VM resources: only $cpu vCPU; 4+ recommended for desktop/web workloads." }
+    if ($memStartGb -lt 4) { $warnings += "VM resources: startup memory $memStartGb GB; 4 GB+ recommended." }
+    if ($null -ne $freeGb -and $freeGb -lt 10) { $warnings += "VM resources: guest C: free space is $freeGb GB; 10 GB+ recommended."; $resourceOk = $false }
+    Add-Check 'vm.resources' $resourceOk $detail 'warn'
+  }
+} catch {}
 
 $result = [pscustomobject]@{
   ok = ($errors.Count -eq 0)

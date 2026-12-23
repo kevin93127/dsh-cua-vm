@@ -50,6 +50,7 @@ window.__ModuleLoader__.load({
 .cvm-recommend { display:inline-block; margin-left:6px; padding:0 6px; border-radius:999px; border:1px solid currentColor; font-size:11px; line-height:17px; color:var(--dsw-alias-state-success-primary); vertical-align:1px; }
 .cvm-field { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 0 0 23px; font-size:12px; line-height:20px; color:var(--dsw-alias-label-secondary); }
 .cvm-select { border:.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font-size:12px; line-height:18px; padding:3px 6px; min-width:160px; }
+.cvm-input { border:.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font-size:12px; line-height:18px; padding:3px 6px; min-width:200px; box-sizing:border-box; }
 .cvm-display-hint { margin:0; font-size:12px; line-height:19px; color:var(--dsw-alias-label-tertiary); }
 `
 
@@ -100,6 +101,16 @@ window.__ModuleLoader__.load({
       const [showDetails, setShowDetails] = useState(false)
       const [displayBusy, setDisplayBusy] = useState(false)
       const [displayFeedback, setDisplayFeedback] = useState(null)
+      const [networkBusy, setNetworkBusy] = useState(false)
+      const [networkFeedback, setNetworkFeedback] = useState(null)
+      const [guestBusy, setGuestBusy] = useState('')
+      const [guestFeedback, setGuestFeedback] = useState(null)
+      const [lifecycleBusy, setLifecycleBusy] = useState(false)
+      const [lifecycleFeedback, setLifecycleFeedback] = useState(null)
+      const [sharedBusy, setSharedBusy] = useState('')
+      const [sharedFeedback, setSharedFeedback] = useState(null)
+      const [proxyDraft, setProxyDraft] = useState({ mode: 'direct', host: '', port: '' })
+      const [tzDraft, setTzDraft] = useState({ mode: 'follow', id: '' })
 
       const load = useCallback(async () => {
         try {
@@ -117,6 +128,16 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => { void load() }, 15000)
         return () => clearInterval(timer)
       }, [load])
+
+      useEffect(() => {
+        const proxy = state.data?.network?.proxy
+        if (proxy) setProxyDraft({ mode: proxy.mode || 'direct', host: proxy.host || '', port: proxy.port ? String(proxy.port) : '' })
+      }, [state.data?.network?.proxy?.mode, state.data?.network?.proxy?.host, state.data?.network?.proxy?.port])
+
+      useEffect(() => {
+        const timezone = state.data?.guestSettings?.timezone
+        if (timezone) setTzDraft({ mode: timezone.mode || 'follow', id: timezone.id || '' })
+      }, [state.data?.guestSettings?.timezone?.mode, state.data?.guestSettings?.timezone?.id])
 
       const runAction = useCallback(async (action) => {
         setBusy(action)
@@ -159,6 +180,7 @@ window.__ModuleLoader__.load({
           mode: patch.mode !== undefined ? patch.mode : display.mode,
           size: patch.size !== undefined ? patch.size : display.size,
           secondaryScreen: patch.secondaryScreen !== undefined ? patch.secondaryScreen : display.secondaryScreen,
+          guestResolution: patch.guestResolution !== undefined ? patch.guestResolution : display.guestResolution,
         }
         if (next.mode === 'secondary' && !next.secondaryScreen && secondaries.length > 0) next.secondaryScreen = secondaries[0].id
         setDisplayBusy(true)
@@ -173,7 +195,12 @@ window.__ModuleLoader__.load({
           if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
           if (payload?.display) setState({ loading: false, data: payload, error: null })
           else await load()
-          setDisplayFeedback({ tone: 'ok', text: next.visible ? 'VM 可视化设置已应用。' : '已关闭 VM 窗口。' })
+          const guestFailed = patch.guestResolution !== undefined && payload?.display?.guestDisplay?.ok === false
+          if (guestFailed) {
+            setDisplayFeedback({ tone: 'error', text: '设置已保存，但 guest 分辨率应用失败：' + (payload.display.guestDisplay.error || '未知错误') })
+          } else {
+            setDisplayFeedback({ tone: 'ok', text: patch.guestResolution !== undefined ? 'guest 分辨率设置已应用。' : next.visible ? 'VM 可视化设置已应用。' : '已关闭 VM 窗口。' })
+          }
         } catch (error) {
           setDisplayFeedback({ tone: 'error', text: '应用显示设置失败：' + makeError(error) })
           await load()
@@ -181,6 +208,103 @@ window.__ModuleLoader__.load({
           setDisplayBusy(false)
         }
       }, [state.data, load])
+
+      const applyNetwork = useCallback(async (input, successText) => {
+        const request = typeof input === 'boolean' ? { enabled: input } : input
+        setNetworkBusy(true)
+        setNetworkFeedback(null)
+        try {
+          const response = await fetch('/api/cua-vm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ action: 'set-network', ...request }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
+          if (payload?.status) setState({ loading: false, data: payload, error: null })
+          else await load()
+          setNetworkFeedback({
+            tone: 'ok',
+            text: successText ?? (request.enabled
+              ? 'VM 联网已开启：NAT、guest 网关与 DNS 已配置，并已通过 HTTPS 验证。'
+              : 'VM 联网已关闭：已移除 NAT 并恢复 host-only。'),
+          })
+        } catch (error) {
+          setNetworkFeedback({ tone: 'error', text: (request.enabled ? '启用' : '更新') + ' VM 联网失败：' + makeError(error) })
+          await load()
+        } finally {
+          setNetworkBusy(false)
+        }
+      }, [load])
+
+      const postGuestSettings = useCallback(async (patch) => {
+        const response = await fetch('/api/cua-vm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ action: 'set-guest-settings', settings: patch }),
+        })
+        const payload = await response.json().catch(() => null)
+        if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
+        if (payload?.status) setState({ loading: false, data: payload, error: null })
+        else await load()
+        return payload
+      }, [load])
+
+      const applyGuest = useCallback(async (patch, successText) => {
+        setGuestBusy('guest')
+        setGuestFeedback(null)
+        try {
+          const payload = await postGuestSettings(patch)
+          setGuestFeedback({ tone: 'ok', text: successText + (payload?.guestResult?.needsReboot ? ' 需要重启 guest 后生效。' : '') })
+        } catch (error) {
+          setGuestFeedback({ tone: 'error', text: '应用 guest 设置失败：' + makeError(error) })
+          await load()
+        } finally {
+          setGuestBusy('')
+        }
+      }, [postGuestSettings, load])
+
+      const applyLifecycle = useCallback(async (patch) => {
+        setLifecycleBusy(true)
+        setLifecycleFeedback(null)
+        try {
+          await postGuestSettings({ lifecycle: patch })
+          setLifecycleFeedback({ tone: 'ok', text: '生命周期设置已保存并生效。' })
+        } catch (error) {
+          setLifecycleFeedback({ tone: 'error', text: '保存生命周期设置失败：' + makeError(error) })
+          await load()
+        } finally {
+          setLifecycleBusy(false)
+        }
+      }, [postGuestSettings, load])
+
+      const syncShared = useCallback(async (direction) => {
+        setSharedBusy(direction)
+        setSharedFeedback(null)
+        try {
+          const response = await fetch('/api/cua-vm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ action: 'shared-folder', direction }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
+          if (payload?.status) setState({ loading: false, data: payload, error: null })
+          else await load()
+          const count = payload?.sharedResult?.copiedFiles
+          setSharedFeedback({
+            tone: 'ok',
+            text: direction === 'in'
+              ? '共享文件夹已同步到 guest（' + (count ?? 0) + ' 个文件）。'
+              : '共享文件夹已从 guest 取回（' + (count ?? 0) + ' 个文件）。',
+          })
+        } catch (error) {
+          setSharedFeedback({ tone: 'error', text: '同步共享文件夹失败：' + makeError(error) })
+          await load()
+        } finally {
+          setSharedBusy('')
+        }
+      }, [load])
 
       const data = state.data
       const cuaOff = data?.cua?.enabled === false
@@ -198,6 +322,13 @@ window.__ModuleLoader__.load({
             : 'VM 已完成配置并通过体检，无需再次运行一键配置')
         : undefined
       const display = data?.display
+      const network = data?.network
+      const networkOn = network?.internet === true
+      const guestSettings = data?.guestSettings
+      const timezone = guestSettings?.timezone
+      const sharedFolder = guestSettings?.sharedFolder
+      const lifecycle = guestSettings?.lifecycle
+      const guestDisplay = display?.guestDisplay
       const secondaries = secondariesOf(display)
       const sizes = display?.sizes || FALLBACK_SIZES
       const displayOn = display?.visible === true
@@ -342,7 +473,244 @@ window.__ModuleLoader__.load({
                     : null,
                 )
                 : h('p', { className: 'cvm-display-hint' }, '开启后可选择：固定在右下角 / 左下角（各 3 种窗口规格），或适配副屏（检测到 2 块及以上显示器时优先推荐）。'),
+              h('div', { className: 'cvm-field' },
+                h('span', null, 'guest 分辨率'),
+                h('select', {
+                  className: 'cvm-select',
+                  value: display.guestResolution || 'auto',
+                  disabled: displayBusy,
+                  'data-cua-vm-guest-resolution': true,
+                  onChange: (event) => void applyDisplay({ guestResolution: event.target.value }),
+                }, Object.entries(display.guestResolutionOptions || { auto: '自动（跟随窗口模式）' }).map(([key, label]) => h('option', { key, value: key }, label))),
+              ),
+              h('p', { className: 'cvm-hint', 'data-cua-vm-effective-resolution': true },
+                'CUA 实际工作区：' + (display.effectiveGuestResolution?.width ?? '?') + '×' + (display.effectiveGuestResolution?.height ?? '?') +
+                '（' + ({ manual: '手动选择', 'auto-secondary': '跟随副屏比例', 'auto-default': '自动默认 16:9' }[display.effectiveGuestResolution?.source] || '自动') + '）。' +
+                (guestDisplay?.ok === false
+                  ? ' 上次应用失败：' + (guestDisplay.error || '未知错误') + (display.visible === false && data?.vm?.state !== 'Running' ? '（VM 未运行，将在就绪时重试）' : '')
+                  : guestDisplay?.ok === true ? ' 最近应用成功（' + new Date(guestDisplay.at).toLocaleTimeString() + '）。' : '')),
               displayFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': displayFeedback.tone, role: 'status' }, displayFeedback.text) : null,
+            ),
+        ),
+        h('div', { className: 'cvm-display-card', 'data-cua-vm-network': true },
+          h('h3', { className: 'cvm-subheading' }, 'VM 联网（NAT 外网）'),
+          h('p', { className: 'cvm-display-hint' },
+            '默认关闭（host-only 内网，guest 无法访问公网）。打开开关会立即在宿主创建 WinNAT DSH-CUA-NAT，并给 guest 配置默认网关 192.168.250.1 与 DNS 223.5.5.5 / 1.1.1.1；关闭会立即撤销并恢复 host-only。开启联网会削弱网络隔离，请只在需要网页操作时开启。'),
+          !data
+            ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取网络状态…' : '网络设置需要插件 API 可用。')
+            : h(React.Fragment, null,
+              h('label', { className: 'cvm-switch' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: networkOn,
+                  disabled: networkBusy || state.loading,
+                  'data-cua-vm-network-toggle': true,
+                  onChange: (event) => void applyNetwork(event.target.checked),
+                }),
+                h('span', null, '允许 VM 访问互联网（NAT）'),
+              ),
+              h('p', { className: 'cvm-hint' },
+                networkOn
+                  ? (network?.last?.ok === true
+                    ? '已开启；最近应用成功（' + new Date(network.last.at).toLocaleTimeString() + '）。'
+                    : network?.last?.ok === false
+                      ? '上次应用失败：' + (network.last.error || '未知错误')
+                      : '已开启。若网络异常，可关闭后重新打开，或运行一键配置校验/修复。')
+                  : '当前 host-only：guest 没有默认网关与 DNS，无法访问公网网页。'),
+              h('div', { className: 'cvm-field' },
+                h('span', null, '联网方式'),
+                h('select', {
+                  className: 'cvm-select',
+                  value: proxyDraft.mode,
+                  disabled: networkBusy || state.loading,
+                  'data-cua-vm-proxy-mode': true,
+                  onChange: (event) => setProxyDraft((previous) => ({ ...previous, mode: event.target.value })),
+                },
+                  h('option', { value: 'direct' }, '直连 NAT（默认）'),
+                  h('option', { value: 'host' }, '跟随 host 系统代理'),
+                  h('option', { value: 'custom' }, '自定义代理'),
+                ),
+              ),
+              proxyDraft.mode === 'custom'
+                ? h('div', { className: 'cvm-field' },
+                  h('span', null, '代理地址'),
+                  h('input', { className: 'cvm-input', value: proxyDraft.host, placeholder: 'host 或 IP', 'data-cua-vm-proxy-host': true, onChange: (event) => setProxyDraft((previous) => ({ ...previous, host: event.target.value })) }),
+                  h('span', null, '端口'),
+                  h('input', { className: 'cvm-input', style: { minWidth: '80px', width: '80px' }, value: proxyDraft.port, placeholder: '8080', inputMode: 'numeric', 'data-cua-vm-proxy-port': true, onChange: (event) => setProxyDraft((previous) => ({ ...previous, port: event.target.value })) }),
+                )
+                : null,
+              h('div', { className: 'cvm-actions' },
+                h(Button, {
+                  size: 'sm',
+                  variant: 'outline',
+                  disabled: networkBusy || state.loading,
+                  'data-cua-vm-proxy-apply': true,
+                  onClick: () => void applyNetwork({ enabled: networkOn, proxy: { mode: proxyDraft.mode, host: proxyDraft.host, port: Number(proxyDraft.port) || 0 } }, '联网方式已应用。'),
+                }, '应用联网方式'),
+              ),
+              h('p', { className: 'cvm-hint' },
+                proxyDraft.mode === 'host'
+                  ? '读取 host 系统代理；若为 127.0.0.1 等回环地址，宿主会创建仅 guest 可访问的转发（192.168.250.1:47800）。仅在联网总开关打开后生效，关闭总开关会撤销转发与 guest 代理。'
+                  : proxyDraft.mode === 'custom'
+                    ? 'guest 将使用所填写的代理（host:port）；请确保该代理对 guest 可达。'
+                    : 'guest 直连 NAT，不设置系统代理。'),
+              networkFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': networkFeedback.tone, role: 'status' }, networkFeedback.text) : null,
+            ),
+        ),
+        h('div', { className: 'cvm-display-card', 'data-cua-vm-guest-env': true },
+          h('h3', { className: 'cvm-subheading' }, 'guest 环境（UAC / 时区）'),
+          !data
+            ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取 guest 设置…' : 'guest 设置需要插件 API 可用。')
+            : h(React.Fragment, null,
+              h('label', { className: 'cvm-switch' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: guestSettings?.disableUac === true,
+                  disabled: Boolean(guestBusy) || state.loading,
+                  'data-cua-vm-uac-toggle': true,
+                  onChange: (event) => void applyGuest({ disableUac: event.target.checked }, event.target.checked ? '已关闭 guest UAC。' : '已恢复 guest UAC 开启。'),
+                }),
+                h('span', null, '关闭 guest UAC（允许管理员进程静默提权）'),
+              ),
+              h('p', { className: 'cvm-hint' },
+                guestSettings?.disableUac
+                  ? '已关闭 guest UAC（重启 guest 后生效）：guest 内管理员应用不再弹出提权提示；风险是 guest 内任何已授权应用都可静默提权。默认关闭，请仅在 VM 场景下按需开启。'
+                  : 'UAC 保持开启（默认）：遇到提权提示时 CUA 可能无法操作安全桌面，需要你通过「VM 可视化」窗口手动确认；开启本开关可关闭 guest UAC，让 CUA 可以走完提权流程，但会降低 guest 内提权防护。'),
+              h('div', { className: 'cvm-field' },
+                h('span', null, 'guest 时区'),
+                h('select', {
+                  className: 'cvm-select',
+                  value: tzDraft.mode,
+                  disabled: Boolean(guestBusy) || state.loading,
+                  'data-cua-vm-timezone-mode': true,
+                  onChange: (event) => {
+                    const mode = event.target.value
+                    setTzDraft((previous) => ({ ...previous, mode }))
+                    if (mode === 'follow') void applyGuest({ timezone: { mode: 'follow', id: '' } }, '已设置 guest 时区跟随 host。')
+                  },
+                },
+                  h('option', { value: 'follow' }, '跟随 host 时区'),
+                  h('option', { value: 'custom' }, '自定义时区'),
+                ),
+              ),
+              tzDraft.mode === 'custom'
+                ? h('div', { className: 'cvm-field' },
+                  h('input', {
+                    className: 'cvm-input',
+                    value: tzDraft.id,
+                    placeholder: '例如 China Standard Time',
+                    disabled: Boolean(guestBusy),
+                    'data-cua-vm-timezone-id': true,
+                    onChange: (event) => setTzDraft((previous) => ({ ...previous, id: event.target.value })),
+                  }),
+                  h(Button, {
+                    size: 'sm',
+                    variant: 'outline',
+                    disabled: Boolean(guestBusy) || !tzDraft.id.trim(),
+                    'data-cua-vm-timezone-apply': true,
+                    onClick: () => void applyGuest({ timezone: { mode: 'custom', id: tzDraft.id.trim() } }, '已应用自定义 guest 时区。'),
+                  }, '应用时区'),
+                )
+                : null,
+              h('p', { className: 'cvm-hint' },
+                '当前生效：' + (timezone?.mode === 'follow' ? '跟随 host 时区' : '自定义：' + (timezone?.id || '未设置')) +
+                '。使用 Windows 时区 ID（如 China Standard Time、UTC、Tokyo Standard Time）；语言与输入法需在 guest 内手动设置，插件不自动修改。'),
+              guestFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': guestFeedback.tone, role: 'status' }, guestFeedback.text) : null,
+            ),
+        ),
+        h('div', { className: 'cvm-display-card', 'data-cua-vm-shared': true },
+          h('h3', { className: 'cvm-subheading' }, '共享文件夹（host ↔ guest）'),
+          !data
+            ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取共享文件夹设置…' : '共享文件夹需要插件 API 可用。')
+            : h(React.Fragment, null,
+              h('p', { className: 'cvm-display-hint' },
+                '默认关闭；通过现有 SSH 密钥同步压缩包，不启用 SMB、不引入账号密码。只同步下方这两个目录，不暴露 host 其他文件。'),
+              h('label', { className: 'cvm-switch' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: sharedFolder?.enabled === true,
+                  disabled: Boolean(guestBusy) || state.loading,
+                  'data-cua-vm-shared-toggle': true,
+                  onChange: (event) => void applyGuest({ sharedFolder: { enabled: event.target.checked } }, event.target.checked ? '共享文件夹已启用。' : '共享文件夹已停用。'),
+                }),
+                h('span', null, '启用共享文件夹（默认关闭）'),
+              ),
+              h('label', { className: 'cvm-switch' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: sharedFolder?.autoSyncIn === true,
+                  disabled: Boolean(guestBusy) || sharedFolder?.enabled !== true || state.loading,
+                  'data-cua-vm-shared-auto': true,
+                  onChange: (event) => void applyGuest({ sharedFolder: { autoSyncIn: event.target.checked } }, event.target.checked ? '已开启 VM 就绪时自动同步 host→guest。' : '已关闭自动同步 host→guest。'),
+                }),
+                h('span', null, '每次 CUA 通道就绪时自动同步 host→guest'),
+              ),
+              h('p', { className: 'cvm-hint' },
+                'host：' + (sharedFolder?.hostDir || '…') + ' ↔ guest：' + (sharedFolder?.guestDir || 'C:\\cua-vm\\shared') +
+                '。上传前把文件放到 host 目录，点「同步到 guest」；下载完成后点「从 guest 取回」。'),
+              h('div', { className: 'cvm-actions' },
+                h(Button, {
+                  size: 'sm',
+                  variant: 'outline',
+                  disabled: sharedFolder?.enabled !== true || Boolean(sharedBusy) || state.loading,
+                  'data-cua-vm-shared-in': true,
+                  onClick: () => void syncShared('in'),
+                }, sharedBusy === 'in' ? '正在同步到 guest…' : '同步到 guest'),
+                h(Button, {
+                  size: 'sm',
+                  variant: 'outline',
+                  disabled: sharedFolder?.enabled !== true || Boolean(sharedBusy) || state.loading,
+                  'data-cua-vm-shared-out': true,
+                  onClick: () => void syncShared('out'),
+                }, sharedBusy === 'out' ? '正在从 guest 取回…' : '从 guest 取回'),
+              ),
+              sharedFolder?.last
+                ? h('p', { className: 'cvm-hint' },
+                  sharedFolder.last.ok
+                    ? '最近同步成功（' + new Date(sharedFolder.last.at).toLocaleTimeString() + '，' + (sharedFolder.last.copiedFiles ?? 0) + ' 个文件，方向：' + (sharedFolder.last.direction === 'out' ? 'guest → host' : 'host → guest') + '）。'
+                    : '最近同步失败：' + (sharedFolder.last.error || '未知错误'))
+                : null,
+              sharedFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': sharedFeedback.tone, role: 'status' }, sharedFeedback.text) : null,
+            ),
+        ),
+        h('div', { className: 'cvm-display-card', 'data-cua-vm-lifecycle': true },
+          h('h3', { className: 'cvm-subheading' }, 'VM 生命周期'),
+          !data
+            ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取生命周期设置…' : '生命周期设置需要插件 API 可用。')
+            : h(React.Fragment, null,
+              h('div', { className: 'cvm-field' },
+                h('span', null, '空闲自动关机'),
+                h('select', {
+                  className: 'cvm-select',
+                  value: String(lifecycle?.idleShutdownMinutes ?? 0),
+                  disabled: lifecycleBusy || state.loading,
+                  'data-cua-vm-idle-select': true,
+                  onChange: (event) => void applyLifecycle({ idleShutdownMinutes: Number(event.target.value) }),
+                }, (guestSettings?.idleShutdownOptions || [{ value: 0, label: '不自动关机' }]).map((option) => h('option', { key: option.value, value: String(option.value) }, option.label))),
+              ),
+              h('label', { className: 'cvm-switch' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: lifecycle?.autoStart !== false,
+                  disabled: lifecycleBusy || state.loading,
+                  'data-cua-vm-autostart-toggle': true,
+                  onChange: (event) => void applyLifecycle({ autoStart: event.target.checked }),
+                }),
+                h('span', null, '首次 CUA 调用自动启动 VM'),
+              ),
+              h('label', { className: 'cvm-switch' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: lifecycle?.shutdownOnDisable !== false,
+                  disabled: lifecycleBusy || state.loading,
+                  'data-cua-vm-shutdown-toggle': true,
+                  onChange: (event) => void applyLifecycle({ shutdownOnDisable: event.target.checked }),
+                }),
+                h('span', null, '停用/卸载插件时关闭 VM'),
+              ),
+              h('p', { className: 'cvm-hint' },
+                '改动即时生效并保存到 guest.json，优先于 profile 配置。空闲关机只会在没有 CUA 通道打开且超过设定时间后触发；需要长时间网页操作时可设为「不自动关机」。'),
+              lifecycleFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': lifecycleFeedback.tone, role: 'status' }, lifecycleFeedback.text) : null,
             ),
         ),
       )
