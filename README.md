@@ -7,7 +7,12 @@ CUA 的截图、UIA、鼠标、键盘与剪贴板默认全部发生在 guest；�
 - 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
 - 显示名称：插件页中文 `CUA 虚拟机 (dsh-cua-vm)`、英文 `CUA VM (dsh-cua-vm)`；配置页 `CUA 虚拟机`
-- 当前版本：`0.2.6`（宿主切换验证版）
+- 当前版本：`0.2.7`（宿主切换验证版）
+
+## 0.2.7 更新
+
+- **设置页新增「宿主 CUA 切换（实验性验证）」卡片**：显示当前 CUA 目标（VM `cua-vm` / 宿主 `cua-windows`）、VM/宿主 provider 安装状态与宿主 cua-windows 可用性；提供「切到宿主 CUA」「切回 VM CUA」按钮，显示切换进度（首次宿主挂载可能约 60 秒）、耗时与失败原因。
+- 用途：在真实 DSH Desktop 会话中验证宿主 CUA 热切换、首次挂载耗时及切回 VM 后 CUA 恢复；**仍是实验性调试入口，不是正式的任务级自动切换**。切到宿主后 `cua_run_code` 会操作宿主桌面；完成验证请立即切回 VM。切换会释放并重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。
 
 ## 0.2.6 更新
 

@@ -109,6 +109,8 @@ window.__ModuleLoader__.load({
       const [lifecycleFeedback, setLifecycleFeedback] = useState(null)
       const [sharedBusy, setSharedBusy] = useState('')
       const [sharedFeedback, setSharedFeedback] = useState(null)
+      const [protoBusy, setProtoBusy] = useState('')
+      const [protoFeedback, setProtoFeedback] = useState(null)
       const [proxyDraft, setProxyDraft] = useState({ mode: 'direct', host: '', port: '' })
       const [tzDraft, setTzDraft] = useState({ mode: 'follow', id: '' })
 
@@ -214,6 +216,30 @@ window.__ModuleLoader__.load({
           setDisplayBusy(false)
         }
       }, [state.data, load])
+
+      const switchProto = useCallback(async (target) => {
+        setProtoBusy(target)
+        setProtoFeedback({ tone: 'ok', text: target === 'host' ? '正在切换到宿主 CUA（首次挂载可能需要约 60 秒；会先释放 VM provider）…' : '正在切回 VM CUA…' })
+        const startedAt = Date.now()
+        try {
+          const response = await fetch('/api/cua-vm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ action: 'host-proto', target }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
+          if (payload?.display) setState({ loading: false, data: payload, error: null })
+          else await load()
+          const mode = payload?.proto?.mode || target
+          setProtoFeedback({ tone: 'ok', text: (target === 'host' ? '已切到宿主 CUA' : '已切回 VM CUA') + '（当前目标：' + (mode === 'host' ? '宿主 cua-windows' : 'VM cua-vm') + '，耗时 ' + ((Date.now() - startedAt) / 1000).toFixed(1) + ' 秒）。' })
+        } catch (error) {
+          setProtoFeedback({ tone: 'error', text: '切换失败：' + makeError(error) })
+          await load()
+        } finally {
+          setProtoBusy('')
+        }
+      }, [load])
 
       const applyNetwork = useCallback(async (input, successText) => {
         const request = typeof input === 'boolean' ? { enabled: input } : input
@@ -717,6 +743,37 @@ window.__ModuleLoader__.load({
               h('p', { className: 'cvm-hint' },
                 '改动即时生效并保存到 guest.json，优先于 profile 配置。空闲关机只会在没有 CUA 通道打开且超过设定时间后触发；需要长时间网页操作时可设为「不自动关机」。'),
               lifecycleFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': lifecycleFeedback.tone, role: 'status' }, lifecycleFeedback.text) : null,
+            ),
+        ),
+        h('div', { className: 'cvm-display-card', 'data-cua-vm-host-proto': true },
+          h('h3', { className: 'cvm-subheading' }, '宿主 CUA 切换（实验性验证）'),
+          h('p', { className: 'cvm-display-hint' },
+            '仅用于验证：临时把当前 CUA provider 从 VM 切换到宿主 cua-windows，或切回 VM。切到宿主后 cua_run_code 会操作宿主桌面；完成验证请立即切回 VM。正式的任务级自动切换尚未实现；切换会释放并重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。'),
+          !data
+            ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取切换状态…' : '宿主切换需要插件 API 可用。')
+            : h(React.Fragment, null,
+              h('p', { className: 'cvm-hint', 'data-cua-vm-proto-status': true },
+                '当前 CUA 目标：' + (data.proto?.mode === 'host' ? '宿主 cua-windows' : 'VM cua-vm') +
+                '（VM provider：' + (data.proto?.vm ? '已安装' : '未安装') + '；宿主 provider：' + (data.proto?.host ? '已安装' : '未安装') +
+                '；宿主 cua-windows：' + (data.proto?.hostAvailable === false ? '不可用' : '可用') + '）。'),
+              h('div', { className: 'cvm-actions' },
+                h(Button, {
+                  size: 'sm',
+                  variant: 'primary',
+                  disabled: Boolean(protoBusy) || state.loading || data.proto?.hostAvailable === false || data.proto?.mode === 'host',
+                  'data-cua-vm-proto-host': true,
+                  onClick: () => void switchProto('host'),
+                }, protoBusy === 'host' ? '正在切到宿主 CUA…' : '切到宿主 CUA'),
+                h(Button, {
+                  size: 'sm',
+                  variant: 'outline',
+                  disabled: Boolean(protoBusy) || state.loading || data.proto?.mode === 'vm',
+                  'data-cua-vm-proto-vm': true,
+                  onClick: () => void switchProto('vm'),
+                }, protoBusy === 'vm' ? '正在切回 VM CUA…' : '切回 VM CUA'),
+              ),
+              protoFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': protoFeedback.tone, role: 'status' }, protoFeedback.text) : null,
+              data.proto?.error ? h('p', { className: 'cvm-notice', role: 'alert' }, '上次切换错误：' + data.proto.error) : null,
             ),
         ),
       )
