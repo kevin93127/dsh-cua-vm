@@ -42,8 +42,10 @@ async function importFromAsar(...parts) {
 
 const cuaLib = await importFromAsar('dsh-cua', 'lib', 'index.js')
 const cuaGuidance = await importFromAsar('dsh-cua', 'lib', 'guidance.js')
+const toolsLib = await importFromAsar('dsh-tools', 'lib', 'index.js')
 const installCua = cuaLib.installCua
 const CuaConfig = cuaLib.CuaConfig
+const defineTool = toolsLib.defineTool
 const windowsGuidance = buildGuidance({
   COMMON_GUIDANCE: cuaGuidance.COMMON_GUIDANCE,
   PLATFORM_INPUT_NOTES: cuaGuidance.PLATFORM_INPUT_NOTES,
@@ -317,6 +319,179 @@ export async function apply(ctx, rawConfig = {}) {
     state: () => ({ mode: protoMode, vm: Boolean(vmFiber), host: Boolean(hostFiber), hostAvailable: Boolean(hostCuaLib), error: protoError, switching: Boolean(switching) }),
     switchTo: protoSwitchTo,
   }
+
+  // ---- Task-level host CUA targeting (formal, tool + user confirmation + lease) ----
+  const HOST_LEASE_MS = 15 * 60 * 1000
+  let hostLease = null
+  let hostClaim = null
+  let hostQuestions = null
+  ctx.inject(['userQuestions'], (scope) => {
+    hostQuestions = scope.userQuestions
+    scope.effect(() => () => { hostQuestions = null }, 'cua-vm: host-target questions')
+  })
+
+  const hostTargetPrompt = [
+    '你的 CUA 工具默认操作隔离 VM（guest），不是宿主机。',
+    '只有当当前用户任务明确要求操作宿主 DSH 客户端、安装/更新/调试宿主插件、修改宿主配置，或必须操作宿主桌面应用/文件时，才可调用 `cua_target` 工具（target: "host"，并填写 reason 说明任务为何需要宿主）；普通网页、文档、guest 内应用或虚拟机操作一律继续使用 VM CUA，不要切宿主。',
+    'target: "host" 会先向用户发起确认；用户同意后才热切到宿主 CUA；若用户拒绝或跳过，继续使用 VM CUA，不要绕过确认或重复纠缠。',
+    '在宿主模式下，cua / cua_run_code 会操作宿主机桌面；完成有限的宿主操作后请立即调用 `cua_target`（target: "vm"）切回 VM，不要长时间占用宿主 CUA。',
+    '宿主 CUA 是会话级临时租约：同一时间只能有一个会话持有；本轮结束时系统会自动切回 VM；如果收到宿主 CUA 正在被其他会话占用的错误，不要重试，继续 VM 内能完成的工作或如实告知用户。',
+  ].join('\n')
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: 'cua-vm:host-target',
+    order: ctx.systemPrompt.getSectionOrder('TOOL_COMPUTER_USE') + 1,
+    text: hostTargetPrompt,
+    retirement: '宿主 CUA 切换指引不再适用。',
+  }), 'cua-vm: host target prompt')
+
+  const leaseBusyMessage = (owner) => `宿主 CUA 当前正由其他会话（${owner}）持有临时租约；同一时间只允许一个会话使用宿主 CUA。请勿并发切换或重试，先完成 VM 内可做的工作并告知用户。`
+  const clearHostLease = () => {
+    if (hostLease?.timer) clearTimeout(hostLease.timer)
+    hostLease = null
+  }
+  const renewHostLease = () => {
+    if (!hostLease) return
+    if (hostLease.timer) clearTimeout(hostLease.timer)
+    hostLease.expiresAt = Date.now() + HOST_LEASE_MS
+    hostLease.timer = setTimeout(() => { void releaseHostLease('lease-timeout') }, HOST_LEASE_MS)
+    hostLease.timer.unref?.()
+  }
+  async function releaseHostLease(reason) {
+    const lease = hostLease
+    if (!lease) return
+    clearHostLease()
+    writeLog('warn', `[cua-target] releasing host lease (${reason}) for session ${lease.sessionId}`)
+    try {
+      if (shared.proto?.state?.().mode === 'host') await shared.proto.switchTo('vm')
+    } catch (error) {
+      writeLog('warn', `[cua-target] auto return to VM failed: ${error?.message ?? error}`)
+    }
+  }
+
+  async function switchTargetHost({ sessionId, reason, agent, callId, signal }) {
+    if (hostClaim && hostClaim !== sessionId) return { ok: false, target: 'host', denied: true, message: leaseBusyMessage(hostClaim) }
+    if (!hostCuaLib) return { ok: false, target: 'host', message: '宿主 cua-windows 不可用：' + (hostImportError ?? '未知错误') }
+    const st = shared.proto?.state?.()
+    if (!st) return { ok: false, target: 'host', message: 'CUA 切换服务尚未就绪。' }
+    if (st.mode === 'host') {
+      if (hostLease?.sessionId === sessionId) {
+        renewHostLease()
+        return { ok: true, target: 'host', changed: false, mode: 'host', message: '当前已是宿主 CUA；本轮租约已续期。完成宿主操作后请调用 cua_target(target:"vm") 或结束本轮。' }
+      }
+      if (hostLease) return { ok: false, target: 'host', denied: true, mode: 'host', message: leaseBusyMessage(hostLease.sessionId) }
+      return { ok: false, target: 'host', denied: true, mode: 'host', message: '宿主 CUA 当前已被设置页手动切换到宿主（非会话租约）。请先在设置页「切回 VM CUA」后再申请。' }
+    }
+    if (!st.vm || !shared.installed) return { ok: false, target: 'host', mode: st.mode, message: 'VM CUA 尚未就绪/挂载，不能申请宿主 CUA。' }
+    if (!agent) return { ok: false, target: 'host', message: '无法确认当前会话（缺少 agent 上下文），拒绝切换到宿主。' }
+    if (!hostQuestions) return { ok: false, target: 'host', message: '无法向用户请求确认（userQuestions 服务不可用），不能切换到宿主。' }
+    let answer
+    try {
+      answer = await hostQuestions.ask({
+        questions: [{
+          id: 'cua-target-host',
+          header: '临时切到宿主 CUA',
+          question: '当前任务申请临时切换到宿主 CUA：\n' + reason + '\n\n切到宿主后 cua / cua_run_code 会操作宿主机桌面（不再是隔离 VM）；本轮结束或调用 cua_target(target:"vm") 后自动切回 VM。是否允许？',
+          options: [{ label: '允许临时切换到宿主 CUA' }, { label: '保持 VM CUA（不切换）' }],
+          multi_select: false,
+        }],
+        agent,
+        signal,
+        wait: { callId },
+      })
+    } catch (error) {
+      return { ok: false, target: 'host', message: '请求用户确认失败：' + String(error?.message ?? error) }
+    }
+    const item = answer?.answers?.find((entry) => entry.id === 'cua-target-host') ?? answer?.answers?.[0]
+    const selected = Array.isArray(item?.selected) ? item.selected : []
+    const allowed = selected.some((label) => String(label).startsWith('允许临时切换到宿主 CUA'))
+    if (!allowed) return { ok: false, target: 'host', denied: true, mode: st.mode, message: '用户未同意切换到宿主 CUA；请继续使用 VM CUA，不要重试。' }
+    if (hostLease) return { ok: false, target: 'host', denied: true, mode: shared.proto?.state?.().mode ?? st.mode, message: leaseBusyMessage(hostLease.sessionId) }
+    if (hostClaim && hostClaim !== sessionId) return { ok: false, target: 'host', denied: true, mode: st.mode, message: leaseBusyMessage(hostClaim) }
+    if (shared.proto?.state?.().mode === 'host') return { ok: false, target: 'host', denied: true, mode: 'host', message: '宿主 CUA 在你确认期间已被其他入口切到宿主；请先切回 VM 后再申请。' }
+    hostClaim = sessionId
+    try {
+      await shared.proto.switchTo('host')
+    } catch (error) {
+      if (hostClaim === sessionId) hostClaim = null
+      return { ok: false, target: 'host', message: '切换到宿主 CUA 失败：' + String(error?.message ?? error) }
+    }
+    if (hostClaim === sessionId) hostClaim = null
+    hostLease = { sessionId, startedAt: Date.now(), expiresAt: 0, timer: null }
+    renewHostLease()
+    writeLog('info', `[cua-target] host lease granted to session ${sessionId}: ${String(reason).slice(0, 300)}`)
+    return { ok: true, target: 'host', changed: true, mode: 'host', message: '已切到宿主 CUA（临时租约，15 分钟内或本轮结束自动切回 VM）。完成宿主操作后请立即调用 cua_target(target:"vm") 切回。' }
+  }
+
+  async function switchTargetVm({ sessionId }) {
+    const st = shared.proto?.state?.()
+    if (!st) return { ok: false, target: 'vm', message: 'CUA 切换服务尚未就绪。' }
+    if (st.mode !== 'host') {
+      if (hostLease?.sessionId === sessionId) clearHostLease()
+      return { ok: true, target: 'vm', changed: false, mode: st.mode, message: '当前已是 VM CUA。' }
+    }
+    if (hostLease && hostLease.sessionId !== sessionId) return { ok: false, target: 'vm', denied: true, mode: 'host', message: leaseBusyMessage(hostLease.sessionId) }
+    clearHostLease()
+    try {
+      await shared.proto.switchTo('vm')
+    } catch (error) {
+      writeLog('warn', `[cua-target] switch back to VM failed: ${error?.message ?? error}`)
+      return { ok: false, target: 'vm', message: '切回 VM CUA 失败：' + String(error?.message ?? error) }
+    }
+    writeLog('info', `[cua-target] host lease released by session ${sessionId}`)
+    return { ok: true, target: 'vm', changed: true, mode: shared.proto.state().mode, message: '已切回 VM CUA；后续 cua / cua_run_code 将操作隔离 VM（VM 若已关机，首次调用会按需启动）。' }
+  }
+
+  const targetTool = defineTool({
+    name: 'cua_target',
+    host: 'independent',
+    description: '切换 CUA 操作目标。默认 CUA 在隔离 VM 中运行；仅当当前任务明确需要操作宿主（例如宿主 DSH 客户端、安装/更新/调试插件、修改宿主配置、操作宿主桌面应用）时，调用 target:"host" 并填写 reason 申请临时切到宿主 CUA（会请求用户确认）；宿主工作完成后调用 target:"vm" 切回 VM。每轮结束时系统会自动切回 VM。',
+    parameters: {
+      target: { type: 'string', enum: ['host', 'vm'], required: true, description: 'host=临时切到宿主 CUA；vm=切回隔离 VM CUA。' },
+      reason: { type: 'string', description: 'target=host 时必填：当前任务为何必须访问宿主；会展示给用户确认。' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          target: { type: 'string', enum: ['host', 'vm'], required: true },
+          changed: { type: 'boolean' },
+          denied: { type: 'boolean' },
+          mode: { type: 'string' },
+          message: { type: 'string', required: true },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: String(value?.message ?? JSON.stringify(value)) }],
+    },
+    async execute(args, exec) {
+      const sessionId = exec?.agent?.id ?? exec?.agent?.session?.id ?? null
+      const target = args.target === 'vm' ? 'vm' : 'host'
+      if (!sessionId) return { ok: false, target, message: '无法确定当前会话身份（缺少 agent 上下文），拒绝切换 CUA 目标。' }
+      if (target === 'host') {
+        const reason = typeof args.reason === 'string' ? args.reason.trim() : ''
+        if (!reason) return { ok: false, target: 'host', message: 'target="host" 时必须填写 reason，说明当前任务为何需要操作宿主 CUA。' }
+        return switchTargetHost({ sessionId, reason, agent: exec.agent, callId: exec.callId, signal: exec.signal })
+      }
+      return switchTargetVm({ sessionId })
+    },
+  })
+  ctx.effect(() => ctx.tools.register(targetTool), 'cua-vm: cua_target tool')
+
+  ctx.effect(() => ctx.on('session/event', (session, event) => {
+    if (!hostLease || event?.type !== 'turn/end') return
+    const sid = session?.id ?? session?.header?.id
+    if (!sid || sid !== hostLease.sessionId) return
+    writeLog('info', `[cua-target] turn ended for host lease session ${sid}; auto-returning to VM`)
+    void releaseHostLease('turn-end')
+  }, { global: true }), 'cua-vm: host lease turn-end')
+  ctx.effect(() => ctx.on('agent/disposed', (payload) => {
+    const sid = payload?.agent?.id ?? payload?.agent?.session?.id
+    if (!hostLease || !sid || sid !== hostLease.sessionId) return
+    writeLog('info', '[cua-target] lease owner session disposed; auto-returning to VM')
+    void releaseHostLease('agent-disposed')
+  }, { global: true }), 'cua-vm: host lease disposal')
+  ctx.effect(() => () => { clearHostLease(); hostClaim = null }, 'cua-vm: host lease cleanup')
 
   const initial = Promise.withResolvers()
 

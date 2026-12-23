@@ -748,7 +748,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'cvm-display-card', 'data-cua-vm-host-proto': true },
           h('h3', { className: 'cvm-subheading' }, '宿主 CUA 切换（实验性验证）'),
           h('p', { className: 'cvm-display-hint' },
-            '仅用于验证：临时把当前 CUA provider 从 VM 切换到宿主 cua-windows，或切回 VM。切到宿主后 cua_run_code 会操作宿主桌面；完成验证请立即切回 VM。正式的任务级自动切换尚未实现；切换会释放并重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。'),
+            '手动调试/应急入口：临时把当前 CUA provider 从 VM 切换到宿主 cua-windows，或切回 VM。正式任务级切换由 agent 按任务调用 cua_target 工具（用户确认、每轮结束自动回切、跨会话互斥）；本卡片仅用于验证/应急。切到宿主后 cua_run_code 会操作宿主桌面；完成验证请立即切回 VM。切换会释放并重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。'),
           !data
             ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取切换状态…' : '宿主切换需要插件 API 可用。')
             : h(React.Fragment, null,
