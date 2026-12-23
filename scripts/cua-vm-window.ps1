@@ -42,6 +42,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class CuaVmWindowNative {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -49,6 +50,8 @@ public static class CuaVmWindowNative {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+  [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr hmon, int dpiType, out uint dpiX, out uint dpiY);
 }
 '@
   # Use physical pixels consistently (important with mixed-DPI / virtual
@@ -84,6 +87,19 @@ public static class CuaVmWindowNative {
     return $procs | Select-Object -First 1
   }
 
+  function Get-MonitorScale([System.Windows.Forms.Screen]$screen) {
+    try {
+      $pt = New-Object CuaVmWindowNative+POINT
+      $pt.X = $screen.Bounds.Left + 10
+      $pt.Y = $screen.Bounds.Top + 10
+      $hmon = [CuaVmWindowNative]::MonitorFromPoint($pt, 2)
+      $dx = [uint32]0; $dy = [uint32]0
+      $hr = [CuaVmWindowNative]::GetDpiForMonitor($hmon, 0, [ref]$dx, [ref]$dy)
+      if ($hr -eq 0 -and $dx -gt 0) { return [double]$dx / 96.0 }
+    } catch {}
+    return 1.0
+  }
+
   function Get-WindowInfo([System.Diagnostics.Process]$p) {
     $r = New-Object CuaVmWindowNative+RECT
     [void][CuaVmWindowNative]::GetWindowRect($p.MainWindowHandle, [ref]$r)
@@ -101,11 +117,14 @@ public static class CuaVmWindowNative {
     $monitors = @()
     $i = 0
     foreach ($s in $ordered) {
+      $scale = Get-MonitorScale $s
       $monitors += [pscustomobject]@{
         index = $i
         id = $s.DeviceName.Split('\')[-1]
         device = $s.DeviceName
         primary = [bool]$s.Primary
+        dpi = [int][Math]::Round($scale * 96)
+        scale = [Math]::Round($scale, 3)
         bounds = [pscustomobject]@{ x = $s.Bounds.X; y = $s.Bounds.Y; width = $s.Bounds.Width; height = $s.Bounds.Height }
         workingArea = [pscustomobject]@{ x = $s.WorkingArea.X; y = $s.WorkingArea.Y; width = $s.WorkingArea.Width; height = $s.WorkingArea.Height }
       }

@@ -346,8 +346,9 @@ async function ensureGuestResolution(runtime) {
   const monitorsResult = await getMonitors(runtime)
   const target = resolveGuestResolution({ ...(runtime.options.display ?? {}), visible: runtime.options.display?.visible === true }, monitorsResult.monitors ?? [])
   const previous = runtime.shared.guestDisplayState
-  if (previous?.ok === true && previous.width === target.width && previous.height === target.height && Date.now() - (previous.at ?? 0) < 300000) return previous
-  return applyGuestDisplay(runtime, runtime.options.display ?? {}, monitorsResult.monitors ?? [])
+  if (previous?.ok === true && previous.width === target.width && previous.height === target.height && Date.now() - (previous.at ?? 0) < 300000) return { ...previous, changed: false }
+  const applied = await applyGuestDisplay(runtime, runtime.options.display ?? {}, monitorsResult.monitors ?? [])
+  return { ...applied, changed: true }
 }
 
 async function saveDisplay(runtime, input) {
@@ -393,6 +394,11 @@ async function saveDisplay(runtime, input) {
     try { await runtime.shared.display.applySettings(saved) } catch (error) { runtime.log('apply display settings failed: ' + error.message) }
   }
   await applyGuestDisplay(runtime, saved, monitorsResult.monitors)
+  // VMConnect resizes itself when the guest resolution changes; re-apply the
+  // target rect afterwards so mode switches stay on the intended monitor.
+  if (saved.visible && runtime.shared.display?.ensureVisible) {
+    try { await runtime.shared.display.ensureVisible({ reposition: true }) } catch (error) { runtime.log('display relayout after guest resolution failed: ' + error.message) }
+  }
   return saved
 }
 

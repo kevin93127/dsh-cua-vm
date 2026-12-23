@@ -141,7 +141,8 @@ Get-NetIPAddress -InterfaceAlias 'vEthernet (DSH-CUA-Internal)' -AddressFamily I
 ### G. guest 分辨率（默认自动跟随窗口模式；可手动覆盖）
 
 - 设置页「guest 分辨率」：`自动（跟随窗口模式）`（默认）/ `1600×900` / `1920×1080` / `2560×1600`。
-- 自动规则：窗口可见且为「适配副屏」→ 在不超过所选副屏像素、宽高比最接近的可用模式中选最大者（当前副屏 3120×2080 → `2560×1600`，VMConnect 可能有少量留边）；固定角落或窗口关闭 → `1920×1080`。手动选择覆盖自动结果。修改窗口模式/副屏时若为自动会重新计算并应用。
+- 自动规则：窗口可见且为「适配副屏」→ 按所选副屏逻辑尺寸（物理像素 ÷ 宿主 DPI scale，再扣除约 16×64 逻辑像素窗口 chrome 余量）选择不超过该尺寸、宽高比最接近的可用模式（当前副屏 3120×2080 @200% → 逻辑 1560×1040 → 可用区约 1544×976 → `1440×900`）；固定角落或窗口关闭 → `1920×1080`。手动选择覆盖自动结果。修改窗口模式/副屏时若为自动会重新计算并应用。
+- VMConnect 会在 guest 分辨率变化后自动调整窗口大小；插件会在分辨率应用完成后重新应用目标窗口矩形（设置保存流程与 onReady 均如此），确保模式切换后窗口不跨屏、不撑出所选显示器。
 - 实测：SSH 会话中的 `System.Windows.Forms.Screen` 是 `WinDisc 1024×768` 非交互桩显示，**不是** CUA 实际桌面；CUA 的 `cua` console 会话在视频模式 `Maximum 2560×1600` 下实际为 `\\.\DISPLAY1`，分辨率与 `Win32_VideoController` 一致。helper 通过一次性交互式计划任务（`cua` 用户、`/it /rl highest`）在 console 会话执行 `ChangeDisplaySettingsEx(..., CDS_UPDATEREGISTRY)`，并用 `Win32_VideoController` 校验；实测 1600×900、1920×1080、2560×1600 可在线切换且持久化。
 - 若目标模式返回 `-2`（BADMODE）：关闭 VM 后在管理员 PowerShell 执行以下命令再启动（当前测试 VM 已设置）：
   ```powershell

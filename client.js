@@ -491,7 +491,7 @@ window.__ModuleLoader__.load({
               ),
               h('p', { className: 'cvm-hint', 'data-cua-vm-effective-resolution': true },
                 'CUA 实际工作区：' + (display.effectiveGuestResolution?.width ?? '?') + '×' + (display.effectiveGuestResolution?.height ?? '?') +
-                '（' + ({ manual: '手动选择', 'auto-secondary': '跟随副屏比例', 'auto-default': '自动默认 16:9' }[display.effectiveGuestResolution?.source] || '自动') + '）。' +
+                '（' + ({ manual: '手动选择', 'auto-secondary': '跟随副屏逻辑像素', 'auto-default': '自动默认 16:9' }[display.effectiveGuestResolution?.source] || '自动') + '）。' +
                 (guestDisplay?.ok === false
                   ? ' 上次应用失败：' + (guestDisplay.error || '未知错误') + (display.visible === false && data?.vm?.state !== 'Running' ? '（VM 未运行，将在就绪时重试）' : '')
                   : guestDisplay?.ok === true ? ' 最近应用成功（' + new Date(guestDisplay.at).toLocaleTimeString() + '）。' : '')),

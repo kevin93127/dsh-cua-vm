@@ -125,9 +125,18 @@ export async function apply(ctx, rawConfig = {}) {
       // Finish display/basic-session provisioning before the CUA channel opens;
       // VMConnect opening against an already-started helper can disrupt it.
       try { await display.ensureVisible({ autoReboot: true }) } catch (error) { log('display ensure failed: ' + (error?.message ?? error)) }
-      // Resolution and shared-folder sync stay off the CUA critical path.
+      // VMConnect resizes itself after a guest resolution change; re-apply the
+      // target window rect before the CUA channel opens.
+      let resolutionChanged = false
+      try {
+        const result = await shared.ensureGuestResolution?.()
+        resolutionChanged = result?.changed === true
+      } catch (error) { log('guest resolution ensure failed: ' + (error?.message ?? error)) }
+      if (resolutionChanged) {
+        try { await display.ensureVisible({ reposition: true }) } catch (error) { log('display relayout failed: ' + (error?.message ?? error)) }
+      }
+      // Shared-folder sync stays off the CUA critical path.
       void (async () => {
-        try { await shared.ensureGuestResolution?.() } catch (error) { log('guest resolution ensure failed: ' + (error?.message ?? error)) }
         try { await shared.autoSyncShared?.() } catch (error) { log('shared folder auto sync failed: ' + (error?.message ?? error)) }
       })()
     },
