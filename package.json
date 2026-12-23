@@ -1,7 +1,7 @@
 {
   "name": "dsh-cua-vm",
-  "version": "0.1.0",
-  "description": "DSH Computer Use provider that keeps screen, mouse, keyboard and clipboard operations inside a dedicated Windows 11 Hyper-V VM.",
+  "version": "0.2.0",
+  "description": "DSH Computer Use provider that keeps screen, mouse, keyboard and clipboard operations inside a dedicated Windows 10/11 Hyper-V VM.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -42,7 +42,9 @@
     "README.md",
     "docs",
     "scripts",
-    "LICENSE"
+    "LICENSE",
+    "screenshots.json",
+    "assets"
   ],
   "publishConfig": {
     "access": "public",

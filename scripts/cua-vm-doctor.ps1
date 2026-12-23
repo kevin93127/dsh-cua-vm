@@ -34,7 +34,14 @@ function Add-Check {
 # 1. Host basics
 $isWindows = $true
 try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $build = [int]$os.BuildNumber } catch { $build = 0 }
-Add-Check 'host.os' ($build -ge 22000) ("Windows build " + $build) 'error'
+if ($build -ge 22000) {
+  Add-Check 'host.os' $true ("Windows build " + $build) 'error'
+} elseif ($build -ge 19041) {
+  Add-Check 'host.os' $true ("Windows 10 build " + $build + " (best-effort host; DSH Desktop officially targets Windows 11 x64)") 'error'
+  $warnings += "Host is Windows 10 build $build. The VM plugin host path uses only Hyper-V/OpenSSH/PowerShell/Win32 and is not tested on Windows 10; DSH Desktop officially supports Windows 11 x64."
+} else {
+  Add-Check 'host.os' $false ("Windows build " + $build + " (requires Windows 10 build 19041+ / Windows 11)") 'error'
+}
 
 $isAdmin = $false
 try {
@@ -65,13 +72,31 @@ if ($vmState -eq 'Running') {
     $remote = '"C:\cua-vm\node.exe" "C:\cua-vm\bridge.mjs" --ping'
     $sshArgs = @('-i', $KeyFile, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
       '-o', "UserKnownHostsFile=$KnownHostsFile", '-o', 'ConnectTimeout=6', '-o', 'LogLevel=ERROR',
-      '-p', [string]$SshPort, "$SshUser@$SshHost", $remote)
+      '-p', [string]$SshPort, "$SshUser@$SshHost")
     try {
-      $out = & $SshExe @sshArgs 2>&1 | Out-String
+      $out = & $SshExe @sshArgs $remote 2>&1 | Out-String
       $ok = ($LASTEXITCODE -eq 0) -and ($out -match '"pong"')
       Add-Check 'guest.agent' $ok ("bridge --ping -> " + (($out.Trim() -replace '\s+', ' ').Substring(0, [Math]::Min(280, ($out.Trim() -replace '\s+', ' ').Length))))
     } catch {
       Add-Check 'guest.agent' $false $_.Exception.Message
+    }
+    try {
+      $buildEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('[Console]::Out.Write([Environment]::OSVersion.Version.Build)'))
+      $buildOut = & $SshExe @sshArgs "powershell.exe -NoProfile -NonInteractive -EncodedCommand $buildEnc" 2>&1 | Out-String
+      $match = [regex]::Match($buildOut, '\d{5}')
+      $guestBuild = if ($match.Success) { [int]$match.Value } else { 0 }
+      Add-Check 'guest.windowsBuild' ($guestBuild -ge 19041) ("Windows build " + $(if ($guestBuild -gt 0) { $guestBuild } else { 'unknown' }) + " (requires Windows 10 build 19041+ / Windows 11, x64)") 'error'
+    } catch {
+      Add-Check 'guest.windowsBuild' $false $_.Exception.Message 'error'
+    }
+    try {
+      $regScript = 'try { $v=(Get-ItemProperty -Path "HKLM:\Software\Microsoft\Virtual Machine\Guest" -Name DisableEnhancedSessionConsoleConnection -ErrorAction Stop).DisableEnhancedSessionConsoleConnection; [Console]::Out.Write("basic=" + $v) } catch { [Console]::Out.Write("basic=missing") }'
+      $regEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($regScript))
+      $regOut = & $SshExe @sshArgs "powershell.exe -NoProfile -NonInteractive -EncodedCommand $regEnc" 2>&1 | Out-String
+      $basicOk = $regOut -match 'basic=1\b'
+      Add-Check 'guest.basicSession' $basicOk 'DisableEnhancedSessionConsoleConnection=1 (only needed for the optional visible VM window; writing it requires guest admin and a guest reboot)' 'warn'
+    } catch {
+      Add-Check 'guest.basicSession' $false $_.Exception.Message 'warn'
     }
   }
 } elseif ($vmState -eq 'Off' -or $vmState -eq 'Saved' -or $vmState -eq 'Paused') {

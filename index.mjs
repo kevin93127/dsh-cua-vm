@@ -13,6 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { VmLifecycle } from './lib/lifecycle.mjs'
+import { VmDisplay } from './lib/display.mjs'
 import { SshChannel } from './lib/ssh-channel.mjs'
 import { buildGuidance, DEFAULT_INPUT_GAP } from './lib/guidance.mjs'
 import { resolveOptions } from './lib/defaults.mjs'
@@ -93,6 +94,15 @@ export async function apply(ctx, rawConfig = {}) {
   writeLog('info', `cua-vm provider apply (vm=${options.vm.name})`)
 
   const shared = getShared()
+  const display = new VmDisplay({
+    vm: options.vm,
+    ssh: options.ssh,
+    display: options.display,
+    stateDir: options.stateDir,
+    log: (message) => writeLog('info', message),
+    warn: (message) => writeLog('warn', message),
+    canShow: async () => (await lifecycle.getState()).state === 'Running',
+  })
   const lifecycle = new VmLifecycle({
     vm: options.vm,
     ssh: options.ssh,
@@ -100,9 +110,11 @@ export async function apply(ctx, rawConfig = {}) {
     log,
     idleShutdownMinutes: options.lifecycle.idleShutdownMinutes,
     shutdownOnDisable: options.lifecycle.shutdownOnDisable,
+    onReady: () => display.ensureVisible(),
+    onStopping: () => display.hide(),
   })
 
-  const { vm: _vm, ssh: _ssh, guest: _guest, lifecycle: _lifecycle, stateDir: _stateDir, logFile: _logFile, ...cuaRaw } = rawConfig ?? {}
+  const { vm: _vm, ssh: _ssh, guest: _guest, lifecycle: _lifecycle, display: _display, stateDir: _stateDir, logFile: _logFile, ...cuaRaw } = rawConfig ?? {}
   const config = CuaConfig({
     ...cuaRaw,
     helperPath: cuaRaw.helperPath ?? 'cua-vm://guest-helper',
@@ -115,6 +127,7 @@ export async function apply(ctx, rawConfig = {}) {
 
   shared.options = options
   shared.lifecycle = lifecycle
+  shared.display = display
   shared.providerActive = false
   shared.installed = false
   shared.lastError = null
@@ -134,6 +147,8 @@ export async function apply(ctx, rawConfig = {}) {
     shared.providerActive = false
     shared.installed = false
     shared.checkGate = null
+    shared.display = null
+    void display.hide()
   }, 'cua-vm: provider state')
 
   const backend = {
@@ -153,6 +168,7 @@ export async function apply(ctx, rawConfig = {}) {
     disposeNative: async () => {
       shared.installed = false
       writeLog('info', 'cua-vm provider disposing')
+      try { await display.hide() } catch (error) { writeLog('warn', 'cua-vm display dispose: ' + error.message) }
       try { await lifecycle.dispose() } catch (error) { writeLog('warn', 'cua-vm dispose: ' + error.message) }
     },
   }
@@ -188,6 +204,10 @@ export async function apply(ctx, rawConfig = {}) {
         shared.lastError = null
         writeLog('info', `cua-vm provider installed (gate passed; VM state=${state.state})`)
         clearPoll()
+        // If the VM is already running, show the optional VMConnect window
+        // without waiting for the first CUA call. When the VM is Off, the
+        // first CUA call starts it and lifecycle.ensureReady() shows it.
+        if (state.state === 'Running') void display.ensureVisible()
         return true
       } catch (error) {
         shared.lastError = String(error?.message ?? error)
@@ -218,6 +238,7 @@ export async function apply(ctx, rawConfig = {}) {
       shared.checkGate = null
       clearPoll()
       installed = false
+      void display.hide()
     }, 'cua-vm: cua activation')
 
     void checkGate().finally(() => {

@@ -1,12 +1,12 @@
 # dsh-cua-vm
 
-把 DeepSeek Harness（DSH）的「自动电脑操作（Computer Use）」限定在一台独立的 Windows 11 Hyper-V 虚拟机里的 DSH 插件。
+把 DeepSeek Harness（DSH）的「自动电脑操作（Computer Use）」限定在一台独立的 Windows 10/11 Hyper-V 虚拟机里的 DSH 插件。
 
 CUA 的截图、UIA、鼠标、键盘与剪贴板全部发生在 guest；插件用 VM 后端的 `cua-vm` 替换 DSH 内置的宿主 `cua-windows`，并**永不回退到宿主机 CUA**。
 
-- 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），Windows 11 x64
+- 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
-- 当前版本：`0.1.0`
+- 当前版本：`0.2.0`
 
 ## 特性
 
@@ -14,6 +14,7 @@ CUA 的截图、UIA、鼠标、键盘与剪贴板全部发生在 guest；插件�
 - **静默门控**：执行条件不满足（VM 未配置、Hyper-V 不可用等）时，不挂载 CUA 工具、不弹窗、不改动宿主界面，也不回退 host CUA；条件补齐后自动挂载。
 - **VM 自动启停**：首次 CUA 请求时按需启动 VM 并等待 SSH + guest agent；`shutdownOnDisable` 在插件释放时优雅关机。
 - **设置页**：「设置 → CUA 虚拟机」显示状态，并可一键创建「配置 CUA 虚拟机」会话完成体检/配置。
+- **可选的宿主可见窗口**（默认关闭）：设置页打开「VM 可视化」后，在宿主桌面显示 VMConnect 基本会话窗口；支持右下角/左下角固定规格或适配副屏，详见下文。
 - **可逆卸载**：禁用 `cua-windows` 等内置插件的规则写在插件自己的 bundle patch 中；卸载 bundle 后宿主 CUA 自动恢复，无需手工改回配置。
 
 ## 架构
@@ -26,7 +27,7 @@ Host (DSH)
   client.js ── 设置 → CUA 虚拟机
         │
         ▼  ssh.exe  →  guest  bridge.mjs  →  named pipe
-Guest Windows 11 VM (interactive session)
+Guest Windows 10 2004+ / Windows 11 VM (interactive session)
   agent.mjs  ── dsh-cua-windows.exe --serve (single helper service)
 ```
 
@@ -35,20 +36,29 @@ Guest Windows 11 VM (interactive session)
 - `client.js`：注册「设置 → CUA 虚拟机」页面。
 - `lib/ssh-channel.mjs`：自定义 `NativeChannel`，把原生 JSONL 请求经 SSH → guest bridge → agent → helper 透传。
 - `lib/lifecycle.mjs`：Hyper-V 状态、按需 `Start-VM`、等待 SSH/agent、优雅关机。
+- `lib/display.mjs` + `scripts/cua-vm-window.ps1`：可选的 VMConnect 基本会话窗口与显示器枚举/定位。
 - `guest/`：guest 交互式会话中的 agent、SSH 桥、登录启动脚本。
 - `docs/SETUP.zh.md`：一键配置会话使用的配置指南；`scripts/cua-vm-doctor.ps1` 只读体检脚本。
 
 ## 前置条件
 
-插件**不会**自动下载 Windows ISO 或从零执行无人值守安装（`0.1.0` 范围外）。需要一台已准备好的 guest：
+插件**不会**自动下载 Windows ISO 或从零执行无人值守安装（当前版本范围外）。需要一台已准备好的 guest：
 
-- Host：Windows 11 x64，已启用 Hyper-V；DSH 进程有管理员权限（启动 VM、读取 Hyper-V 状态）。
+- Host：Windows 11 x64（DSH Desktop 官方支持、已实测）；Windows 10 2004+ x64 为 best-effort（host 侧只用 Hyper-V/OpenSSH/PowerShell/Win32，未在 Win10 host 实测）。已启用 Hyper-V；DSH 进程有管理员权限（启动 VM、读取 Hyper-V 状态）。
 - VM：默认名称 `DSH-CUA-PoC`（Gen2、vTPM、Secure Boot、建议 4 vCPU / 3–8 GB 动态内存）；可重启，无需开机即用。
 - 网络：专用 Hyper-V Internal vSwitch（默认 `DSH-CUA-Internal`）；host `192.168.250.1/24`，guest 静态 `192.168.250.10/24`；guest 无网关、无外网；不共享剪贴板/磁盘/USB/音频。
-- Guest：Windows 11 x64，本地用户 `cua` 自动登录到桌面且不自动锁屏；已安装 OpenSSH Server（只允许 host key / host IP）；`C:\cua-vm\` 下准备好 Node、与宿主同版本的 `dsh-cua-windows` helper 及本插件 `guest/` 文件；计划任务在 `cua` 登录时启动隐藏 agent。
+- Guest：**Windows 10 2004 及以上（build 19041+）或 Windows 11 x64**；本地用户 `cua` 自动登录到桌面且不自动锁屏；已安装 OpenSSH Server（只允许 host key / host IP）；`C:\cua-vm\` 下准备好 Node、与宿主同版本的 `dsh-cua-windows` helper 及本插件 `guest/` 文件；计划任务在 `cua` 登录时启动隐藏 agent。
 - Host 密钥：`$DSH_HOME\cua-vm\ssh\id_ed25519` 与 `known_hosts`（默认路径，可由配置覆盖）。
 
 详细步骤、缺失项处理与边界见 [`docs/SETUP.zh.md`](docs/SETUP.zh.md)。一键配置会话会运行 `scripts/cua-vm-doctor.ps1` 体检并只修缺失项；管理员权限、重启、Windows ISO/授权、guest 锁屏仍需要用户决定。
+
+### Windows 10 兼容说明
+
+- DSH 原生 `dsh-cua-windows.exe` helper 内置的门槛是 **Windows 10 build 19041（2004）或更高**；本插件不调用 Win11 专属 API，SSH/agent/bridge 均为通用 Node/PowerShell。
+- Win10 guest 使用同一套配置（OpenSSH Server、自动登录、计划任务、`C:\cua-vm\`）；建议 Node 22 LTS 或 24 x64。Windows 10 1809/1909 不满足 build 门槛。
+- host 同样没有 Win11 专属调用；`cua-vm-doctor.ps1` 对 host Windows 10 19041+ 给 warning 而不是 error。DSH Desktop 官方支持声明仍是 Windows 11 x64，Win10 host 仅为 best-effort、未实测。
+- `cua-vm-doctor.ps1` 现已检查 `guest.windowsBuild`（<19041 报错）与 `guest.basicSession`（仅 VM 可视化需要，缺失为 warning）。
+- DSH 官方支持声明目前写的是 Windows 11 x64；**本版已在 Win11 guest 完成 E2E；Win10 guest 尚未在本机做完整实机验证**，首次在 Win10 上使用请先运行 doctor 并做一次截图/输入冒烟测试。
 
 ## 安装
 
@@ -66,10 +76,27 @@ Guest Windows 11 VM (interactive session)
 安装后，在「设置 → CUA 虚拟机」：
 
 - 查看状态（已就绪 / VM 关机可按需启动 / 等待 guest / 未配置 / 不可用）、VM 状态、SSH、guest agent、CUA provider 是否已挂载；
-- 「刷新状态」「重新检测」；
+- 「刷新状态」：重新执行一次完整的门控检查 / VM 状态 / guest 在线检测（设置页也会每 15 秒自动复检）；
 - **「一键配置 CUA 虚拟机」**：新建并打开标题为「配置 CUA 虚拟机」的会话，自动发送配置指南与只读体检命令，由该会话运行体检、写 `setup-report.md`，并只补齐缺失项。配置完成后设置页最多十几秒复检并自动挂载 provider。
+- 当 VM 已配置完成（状态为「已就绪」或「已就绪（VM 关机）」）时，一键配置按钮**置灰并显示「VM 环境已就绪」**，不可点击；环境变化后可用「刷新状态」重新检测（或等待 15 秒自动复检）。只有未配置、不可用或 guest agent 尚不可达时才可重新运行一键配置。
 
 该会话使用 host 终端/文件工具，不使用 CUA。不是全程无人值守：管理员/UAC、重启、ISO/授权、guest 锁屏都需要用户确认。
+
+## VM 可视化（宿主窗口，默认关闭）
+
+在「设置 → CUA 虚拟机」的 **VM 可视化（宿主桌面窗口）** 区打开「在宿主桌面显示 VM 窗口」，选择显式模式：
+
+| 模式 | 说明 |
+|---|---|
+| 适配副屏 | 检测到 2 块及以上显示器时优先展示并推荐；窗口铺满所选副屏。多块副屏时可选默认适配的副屏。 |
+| 固定在右下角 | 放在主屏工作区（扣除任务栏）右下角；窗口规格：小 480×270 / 中 640×360 / 大 800×450。 |
+| 固定在左下角 | 放在主屏工作区左下角；同样 3 种窗口规格。 |
+
+- 默认关闭；关闭时宿主桌面没有任何 VM 窗口，行为与之前一致。
+- 窗口是 **VMConnect 基本会话**，显示的是 guest agent/helper 所在的同一个 console 会话。首次启用时插件会在 guest 写入 `DisableEnhancedSessionConsoleConnection=1`；**需要重启 guest 后**窗口才会走基本会话，否则可能进入增强会话（RDP）并偏离 CUA 会话。
+- 窗口可交互：会短暂抢一次焦点；在窗口中点击/输入会影响 guest，与 CUA 互相干扰。窗口默认置顶，可在配置中关闭 `alwaysOnTop`。
+- 窗口会被用户拖动；重新选择模式/规格或下次 CUA 就绪时会重新按设置定位。VM 闲置关机/插件释放时窗口自动关闭；点击窗口关闭按钮后，下次 CUA 就绪会再次打开。
+- 仅显示 guest 桌面，不改变 CUA 的隔离范围；但宿主的截屏/录屏/共享屏幕会包含 guest 画面。如果只需要「看」而不需要人工操作，只读预览模式尚未实现。
 
 ## 门控与生命周期
 
@@ -104,25 +131,36 @@ Guest Windows 11 VM (interactive session)
     lifecycle:
       idleShutdownMinutes: 15
       shutdownOnDisable: true
+    display:
+      visible: false
+      mode: bottom-right      # bottom-right | bottom-left | secondary
+      size: medium            # small 480×270 | medium 640×360 | large 800×450（仅角落模式）
+      secondaryScreen: null   # 多副屏时填屏幕上显示的 id，例如 DISPLAY1；null = 第一块副屏
+      margin: 16
+      alwaysOnTop: true
 ```
 
-`ui-cua` 的现有开关（`enabled` / `blockSystemInput` / preview 等）仍由 DSH 自动电脑操作设置管理；插件不覆盖这些偏好。
+`display.*` 的 profile 配置是初始回退值；**设置页保存的 `$DSH_HOME\cua-vm\display.json` 优先于 profile 配置**。设置页修改会立即应用到当前 provider，无需重启。`ui-cua` 的现有开关（`enabled` / `blockSystemInput` / preview 等）仍由 DSH 自动电脑操作设置管理；插件不覆盖这些偏好。
 
 ## 安全说明
 
 - CUA 的目标仅为 guest；host 的窗口、鼠标、键盘、剪贴板不参与 CUA。
 - Guest 网络为 host-only 内部网段，不提供外网；SSH 仅使用 ed25519 key，`known_hosts` 严格校验；不启用 VM 增强会话/剪贴板共享/RDP。
+- VM 可视化窗口默认关闭；开启后 guest 画面会出现在宿主桌面（截屏/共享会暴露），VMConnect 窗口可交互，且首次显示会抢占一次焦点。
 - 需要管理员权限的操作（Hyper-V 启停、配置引导中的部分步骤）会明确说明；不会静默重启、下载 ISO 或扩大权限。
 - 插件不会修改 DSH 安装包 `app.asar`；运行时从 DSH 安装资源动态加载 `dsh-cua` 模块与 `dsh-cua-windows` helper。
 
 ## 已知限制
 
-- 不包含从零安装 Windows 11 guest 的全自动流程；只支持已按前置条件准备的 VM。
+- 不包含从零安装 Windows 10/11 guest 的全自动流程；只支持已按前置条件准备的 VM。
+- Windows 10 guest 兼容性基于 helper 的 build 19041+ 门槛与通用 SSH/Node 路径；本版未做 Win10 实机 E2E，DSH 官方支持声明仍为 Windows 11 x64。
+- VM 可视化为 VMConnect 可交互窗口，不是只读预览；窗口位置按宿主显示器物理像素计算，混合 DPI/多副屏环境可能需要调整规格。
+- 本机验证环境为 1 个主屏 + 1 个副屏（混合 DPI）；「多块副屏时选择默认适配副屏」的选择框与单屏回退提示已实现，但未在 >1 块副屏 / 仅单屏的机器上实机点验。
 - 未实测通过 npm 市场安装的完整 UI 流程；本地 bundle 安装与热加载已验证。
 - 没有额外的 guest 焦点 helper；`FOREGROUND_DENIED` 等由 guest 桌面/策略导致的错误会按原样返回。
 - Guest 锁屏后不会自动解锁；此时 CUA 返回 `SESSION_LOCKED`。
 - `idleShutdownMinutes` 仅在无打开的 CUA channel 时生效，见上。
-- 已在 DSH 0.16.0（Windows 11 host）+ Windows 11 guest 上验证：真实 CUA 启动 ISE / 截图 / typeText、静默门控、自动启停、一键配置会话、卸载后宿主 CUA 恢复、重装后 VM CUA 恢复。更详细的验证与开发记录不在 npm 包内，保留在项目交付记录中。
+- 已在 DSH 0.16.0（Windows 11 host）+ Windows 11 guest 上验证：真实 CUA 启动 ISE / 截图 / typeText、静默门控、自动启停、一键配置会话、卸载后宿主 CUA 恢复、重装后 VM CUA 恢复；以及 VM 可视化的右下角/左下角三种规格与副屏适配窗口定位。更详细的验证与开发记录不在 npm 包内，保留在项目交付记录中。
 
 ## 截图
 
