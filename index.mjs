@@ -164,6 +164,11 @@ export async function apply(ctx, rawConfig = {}) {
       helloConfig: makeHello(config),
       log,
       gracefulKillMs: 6000,
+      onActivity: () => {
+        if (shared.installed && display.visible) {
+          void display.ensureVisible({ throttleMs: 2500, assumeRunning: true })
+        }
+      },
     }),
     disposeNative: async () => {
       shared.installed = false

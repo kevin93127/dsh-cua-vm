@@ -7,7 +7,7 @@ CUA 的截图、UIA、鼠标、键盘与剪贴板全部发生在 guest；插件�
 - 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
 - 显示名称：插件页中文 `CUA 虚拟机 (dsh-cua-vm)`、英文 `CUA VM (dsh-cua-vm)`；配置页 `CUA 虚拟机`
-- 当前版本：`0.2.1`
+- 当前版本：`0.2.2`
 
 ## 特性
 
@@ -97,7 +97,7 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 - 默认关闭；关闭时宿主桌面没有任何 VM 窗口，行为与之前一致。
 - 窗口是 **VMConnect 基本会话**，显示的是 guest agent/helper 所在的同一个 console 会话。首次启用时插件会在 guest 写入 `DisableEnhancedSessionConsoleConnection=1`；**需要重启 guest 后**窗口才会走基本会话，否则可能进入增强会话（RDP）并偏离 CUA 会话。
 - 窗口可交互：会短暂抢一次焦点；在窗口中点击/输入会影响 guest，与 CUA 互相干扰。窗口默认置顶，可在配置中关闭 `alwaysOnTop`。
-- 窗口会被用户拖动；重新选择模式/规格或下次 CUA 就绪时会重新按设置定位。VM 闲置关机/插件释放时窗口自动关闭；点击窗口关闭按钮后，下次 CUA 就绪会再次打开。
+- 窗口会被用户拖动；**手动调整的窗口位置会保留**：新会话或后续 CUA 调用不会重置已有窗口；只有首次打开、修改显示设置（模式/规格/副屏）、窗口被关闭后重开，才会按配置定位。VM 闲置关机/插件释放时窗口自动关闭；点击窗口关闭按钮后，下一次 CUA 操作会自动重新打开它（复用同一会话也可以）。
 - 仅显示 guest 桌面，不改变 CUA 的隔离范围；但宿主的截屏/录屏/共享屏幕会包含 guest 画面。如果只需要「看」而不需要人工操作，只读预览模式尚未实现。
 
 ## 门控与生命周期

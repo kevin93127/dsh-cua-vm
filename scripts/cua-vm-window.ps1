@@ -28,7 +28,9 @@ param(
   [string]$Screen = 'primary',
   [switch]$AlwaysOnTop,
   [switch]$Fill,
-  [string]$Bounds = ''
+  [string]$Bounds = '',
+  # Keep an existing VMConnect window exactly where the user placed it.
+  [switch]$PreserveExisting
 )
 
 $ErrorActionPreference = 'Stop'
@@ -213,7 +215,42 @@ public static class CuaVmWindowNative {
     Start-Sleep -Seconds 6
   }
 
+  if (-not $created -and $PreserveExisting) {
+    [pscustomobject]@{
+      ok = $true
+      action = 'show'
+      created = $false
+      preserved = $true
+      alwaysOnTop = [bool]$AlwaysOnTop
+      target = $target
+      window = Get-WindowInfo $p
+    } | ConvertTo-Json -Depth 7 -Compress | ForEach-Object { [Console]::Out.Write($_) }
+    exit 0
+  }
+
   $after = if ($AlwaysOnTop) { [IntPtr](-1) } else { [IntPtr](-2) }  # HWND_TOPMOST / HWND_NOTOPMOST
+  # Mixed-DPI hosts: a VMConnect window restored on a high-DPI monitor keeps
+  # that monitor's minimum track size until it is moved fully onto the target
+  # monitor. For bottom-right placements, park it at the target monitor's
+  # top-left first (with the requested size), let the DPI context switch, then
+  # apply the real bottom-right rectangle below.
+  if ($target.anchor -eq 'bottom-right') {
+    $targetScreen = Find-Screen $Screen
+    if ($null -eq $targetScreen) { $targetScreen = [System.Windows.Forms.Screen]::PrimaryScreen }
+    $tb = $targetScreen.Bounds
+    $cur = Get-WindowInfo $p
+    $inside = ($cur.rect.x -ge $tb.Left -and $cur.rect.y -ge $tb.Top -and
+      ($cur.rect.x + $cur.rect.width) -le $tb.Right -and ($cur.rect.y + $cur.rect.height) -le $tb.Bottom)
+    if (-not $inside) {
+      $parkM = [Math]::Max($Margin, 0)
+      [void][CuaVmWindowNative]::ShowWindow($p.MainWindowHandle, 4)  # SW_SHOWNOACTIVATE
+      [void][CuaVmWindowNative]::SetWindowPos($p.MainWindowHandle, $after,
+        $tb.Left + $parkM, $tb.Top + $parkM, $target.width, $target.height, 0x0050)
+      Start-Sleep -Milliseconds 650
+      $p.Refresh()
+    }
+  }
+
   # VMConnect restores its remembered placement and applies its own initial
   # sizing while the guest desktop is still connecting. Keep reapplying the
   # requested rectangle until it sticks (up to ~18s on a fresh launch).
