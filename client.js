@@ -185,6 +185,9 @@ window.__ModuleLoader__.load({
         if (next.mode === 'secondary' && !next.secondaryScreen && secondaries.length > 0) next.secondaryScreen = secondaries[0].id
         setDisplayBusy(true)
         setDisplayFeedback(null)
+        if (next.visible) {
+          setDisplayFeedback({ tone: 'ok', text: '正在应用 VM 可视化设置；如 guest 基本会话尚未生效，会自动重启 guest 并等待就绪（约 20–40 秒）…' })
+        }
         try {
           const response = await fetch('/api/cua-vm', {
             method: 'POST',
@@ -195,8 +198,11 @@ window.__ModuleLoader__.load({
           if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
           if (payload?.display) setState({ loading: false, data: payload, error: null })
           else await load()
+          const windowFailed = next.visible && payload?.display?.window?.ok === false
           const guestFailed = patch.guestResolution !== undefined && payload?.display?.guestDisplay?.ok === false
-          if (guestFailed) {
+          if (windowFailed) {
+            setDisplayFeedback({ tone: 'error', text: '设置已保存，但 VM 窗口未打开：' + (payload.display.window.error || '未知错误') })
+          } else if (guestFailed) {
             setDisplayFeedback({ tone: 'error', text: '设置已保存，但 guest 分辨率应用失败：' + (payload.display.guestDisplay.error || '未知错误') })
           } else {
             setDisplayFeedback({ tone: 'ok', text: patch.guestResolution !== undefined ? 'guest 分辨率设置已应用。' : next.visible ? 'VM 可视化设置已应用。' : '已关闭 VM 窗口。' })
@@ -398,7 +404,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'cvm-display-card', 'data-cua-vm-display': true },
           h('h3', { className: 'cvm-subheading' }, 'VM 可视化（宿主桌面窗口）'),
           h('p', { className: 'cvm-display-hint' },
-            '默认关闭，CUA 完全在 guest 内运行。开启后会在宿主桌面显示一个 VMConnect 基本会话窗口；该窗口可交互，会短暂抢占一次焦点，且你在窗口内的点击/输入会影响 guest。'),
+            '默认关闭，CUA 完全在 guest 内运行。开启后会在宿主桌面显示一个 VMConnect 基本会话窗口；该窗口可交互，会短暂抢占一次焦点，且你在窗口内的点击/输入会影响 guest。首次开启或 VM 冷启动后，如 guest 基本会话设置尚未生效，插件会自动重启 guest 一次并等待就绪（约 20–40 秒，期间 CUA 会中断），随后自动打开窗口。'),
           !display
             ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取显示器信息…' : '显示设置需要插件 API 可用。')
             : h(React.Fragment, null,

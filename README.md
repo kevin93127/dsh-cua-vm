@@ -7,13 +7,20 @@ CUA 的截图、UIA、鼠标、键盘与剪贴板默认全部发生在 guest；�
 - 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
 - 显示名称：插件页中文 `CUA 虚拟机 (dsh-cua-vm)`、英文 `CUA VM (dsh-cua-vm)`；配置页 `CUA 虚拟机`
-- 当前版本：`0.2.3`（宿主切换验证版）
+- 当前版本：`0.2.4`（宿主切换验证版）
+
+## 0.2.4 更新
+
+- **修复 VM 可视化首个开关被静默拦截的设计缺陷**：开启「VM 可视化」时如 guest 基本会话设置需要写入并重启 guest，插件现在会自动重启 guest 一次（约 20–40 秒，期间 CUA 会中断），等待 VM/SSH/guest agent 就绪后自动打开 VMConnect 窗口；设置页会显示进度和失败原因，不再只写日志、却提示“设置已应用”。
+- **基本会话查询边界**：`ensureBasicSession` 改用明确的 guest 状态探针区分 `VALUE=1` / `VALUE=0` / `MISSING` 与 SSH 查询失败；查询失败时不再误写注册表/伪造 pending marker。
+- **onReady 时序**：窗口与基本会话准备在 CUA 通道建立前完成（如需自动重启 guest 也在此阶段），仅 guest 分辨率与自动共享同步仍后台执行；避免 VMConnect 与刚启动的 helper 并发导致不稳定。
+- 说明：自动重启仅在用户开启/修改 VM 可视化且确实需要 guest 重启时触发；若 VM 当时未运行，则在下次启动 VM 的 onReady 阶段执行同一流程。
 
 ## 0.2.3 更新
 
 - **能力配置项**：guest 分辨率自动跟随/手动覆盖、联网代理（直连/宿主代理/自定义）、guest 环境（关闭 UAC 开关、时区跟随/自定义）、共享文件夹（SSH 双向同步，默认关闭）、VM 生命周期设置、doctor 资源告警；详见下文。
 - **guest agent 多客户端修复**：`dsh-cua-windows.exe` 为每用户会话单实例，helper 是共享的；`guest/agent.mjs` 改为客户端引用计数，只有最后一个客户端退出才发送 close/关闭 helper，避免一个客户端退出踢断其他客户端（如真实 desktop 与测试 host 同时使用）。
-- **显示/CUA 解耦**：`onReady` 中的窗口显示、guest 分辨率与自动共享同步改为后台执行，不阻塞 CUA 通道建立。
+- **显示/CUA 解耦（0.2.4 已调整）**：0.2.3 曾把 `onReady` 中的窗口显示、guest 分辨率与自动共享同步全部改为后台；0.2.4 调整为窗口/基本会话准备先于 CUA 通道完成，仅 guest 分辨率与共享同步后台执行。
 - **实验性宿主切换调试接口（仅验证用）**：`POST /api/cua-vm` 支持 `action:'host-proto'`（`target:'host'|'vm'`）在 VM provider 与宿主 `cua-windows` provider 之间热切换；`host-proto-session` / `host-proto-read` 仅用于测试会话。**这不是最终的任务级自动切换**：没有自动目标判断、确认弹窗、租约/自动回切、跨会话守卫；默认仍为 VM，不会自动切换或回退宿主。正式自动切换在验证通过后再实现。
 - 说明：`guest/agent.mjs` 需更新到 guest `C:\cua-vm\agent.mjs` 并重启 `DSH-CUA-VM-Agent` 才会生效（当前测试 VM 已更新）。
 
@@ -182,7 +189,7 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 | 固定在左下角 | 放在主屏工作区左下角；同样 3 种窗口规格。 |
 
 - 默认关闭；关闭时宿主桌面没有任何 VM 窗口，行为与之前一致。
-- 窗口是 **VMConnect 基本会话**，显示的是 guest agent/helper 所在的同一个 console 会话。首次启用时插件会在 guest 写入 `DisableEnhancedSessionConsoleConnection=1`；**需要重启 guest 后**窗口才会走基本会话，否则可能进入增强会话（RDP）并偏离 CUA 会话。
+- 窗口是 **VMConnect 基本会话**，显示的是 guest agent/helper 所在的同一个 console 会话。开启可视化时若 guest 的 `DisableEnhancedSessionConsoleConnection` 尚未生效，插件会在 guest 写入该设置并**自动重启 guest 一次**（等待就绪后自动打开窗口；期间 CUA 会中断约 20–40 秒）。若自动重启失败，设置页会显示失败原因，可按下方“需要重启 guest”提示手动处理。
 - 窗口可交互：会短暂抢一次焦点；在窗口中点击/输入会影响 guest，与 CUA 互相干扰。窗口默认置顶，可在配置中关闭 `alwaysOnTop`。
 - 窗口会被用户拖动；**手动调整的窗口位置会保留**：新会话或后续 CUA 调用不会重置已有窗口；只有首次打开、修改显示设置（模式/规格/副屏）、窗口被关闭后重开，才会按配置定位。VM 闲置关机/插件释放时窗口自动关闭；点击窗口关闭按钮后，下一次 CUA 操作会自动重新打开它（复用同一会话也可以）。
 - 仅显示 guest 桌面，不改变 CUA 的隔离范围；但宿主的截屏/录屏/共享屏幕会包含 guest 画面。如果只需要「看」而不需要人工操作，只读预览模式尚未实现。

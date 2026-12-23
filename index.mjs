@@ -121,16 +121,19 @@ export async function apply(ctx, rawConfig = {}) {
     log,
     idleShutdownMinutes: options.lifecycle.idleShutdownMinutes,
     shutdownOnDisable: options.lifecycle.shutdownOnDisable,
-    onReady: () => {
-      // Never block opening the CUA channel on optional display/sync work.
+    onReady: async () => {
+      // Finish display/basic-session provisioning before the CUA channel opens;
+      // VMConnect opening against an already-started helper can disrupt it.
+      try { await display.ensureVisible({ autoReboot: true }) } catch (error) { log('display ensure failed: ' + (error?.message ?? error)) }
+      // Resolution and shared-folder sync stay off the CUA critical path.
       void (async () => {
-        try { await display.ensureVisible() } catch (error) { log('display ensure failed: ' + (error?.message ?? error)) }
         try { await shared.ensureGuestResolution?.() } catch (error) { log('guest resolution ensure failed: ' + (error?.message ?? error)) }
         try { await shared.autoSyncShared?.() } catch (error) { log('shared folder auto sync failed: ' + (error?.message ?? error)) }
       })()
     },
     onStopping: () => display.hide(),
   })
+  display.restartGuest = (options) => lifecycle.restartGuest(options)
 
   const { vm: _vm, ssh: _ssh, guest: _guest, lifecycle: _lifecycle, display: _display, network: _network, guestSettings: _guestSettings, stateDir: _stateDir, logFile: _logFile, ...cuaRaw } = rawConfig ?? {}
   const config = CuaConfig({
