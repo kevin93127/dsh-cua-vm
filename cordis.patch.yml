@@ -1,0 +1,27 @@
+# dsh-cua-vm bundle layer:
+# Replace the host Windows CUA provider with the VM-backed provider.
+# UI previews/casts are host-screen features and must not run with the VM provider.
+- id: cua-windows
+  disabled: true
+- id: frame-forwarding
+  disabled: true
+- id: app-cast
+  disabled: true
+- id: cua-animations
+  disabled: true
+- insert:
+    - id: cua-vm
+      name: dsh-cua-vm
+      config:
+        vm:
+          name: DSH-CUA-PoC
+          autoStart: true
+          bootTimeoutMs: 120000
+          agentTimeoutMs: 90000
+        lifecycle:
+          idleShutdownMinutes: 15
+          shutdownOnDisable: true
+    # Always-on settings page API + one-click setup Session entry. It intentionally
+    # does not depend on cuaEnabled so configuration stays reachable when CUA is off.
+    - id: cua-vm-api
+      name: dsh-cua-vm/api
