@@ -37,7 +37,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<pluginDir>\scripts\cua
 | host 密钥 | `$DSH_HOME\cua-vm\ssh\id_ed25519`、`id_ed25519.pub`、`known_hosts`（不要打印私钥） |
 | guest 目录 | `C:\cua-vm\`：`node.exe`、`agent.mjs`、`bridge.mjs`、`cua-windows\`、启动脚本 |
 | 登录自启 | 计划任务 `DSH-CUA-VM-Agent` 在 `cua` 登录时启动隐藏的 agent；agent 负责启动唯一的 `dsh-cua-windows.exe --serve`，并在 `\\.\pipe\dsh-cua-vm-agent` 上等待 host bridge |
-| 插件配置 | 安装到当前 profile（如 `desktop`）；`ui-cua` 保留，内置 `cua-windows`/`frame-forwarding`/`app-cast`/`cua-animations` 由 `dsh-cua-vm` 的 bundle patch 禁用 |
+| 插件配置 | 安装到当前 profile（如 `desktop`）；`ui-cua` 保留，内置 `cua-windows`/`frame-forwarding`/`app-cast`/`cua-animations` 由 `dsh-cua-vm` 的 bundle patch 禁用。**必须先在「插件 → 内置插件配置」开启「自动电脑操作」**；未开启时设置页显示「未启用（需开启「自动电脑操作」）」告警，CUA 工具不会挂载（VM 就绪不等于 CUA 可用） |
 
 辅助检查命令（只读）：
 

@@ -31,6 +31,8 @@ window.__ModuleLoader__.load({
 .cvm-feedback[data-tone="error"] { color:var(--dsw-alias-state-error-primary); }
 .cvm-feedback[data-tone="ok"] { color:var(--dsw-alias-state-success-primary); }
 .cvm-notice { margin:0; border:.5px solid var(--dsw-alias-border-l2); border-radius:var(--dsw-radius-sm); padding:10px 12px; font-size:12px; line-height:19px; color:var(--dsw-alias-label-tertiary); background:var(--dsw-alias-bg-layer-2); }
+.cvm-gate-alert { margin:0; border:.5px solid var(--dsw-alias-state-warn-label); border-radius:var(--dsw-radius-sm); padding:10px 12px; font-size:13px; line-height:20px; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
+.cvm-gate-alert strong { color:var(--dsw-alias-state-warn-label); }
 .cvm-hint { margin:0; font-size:12px; line-height:19px; color:var(--dsw-alias-label-tertiary); }
 .cvm-details summary { cursor:pointer; font-size:12px; color:var(--dsw-alias-label-tertiary); }
 .cvm-details { margin-top:2px; }
@@ -57,12 +59,13 @@ window.__ModuleLoader__.load({
       'not-configured': { label: '未配置', tone: 'warn' },
       unavailable: { label: '不可用', tone: 'error' },
       'vm-running-agent-unreachable': { label: '等待 guest 就绪', tone: 'warn' },
+      'cua-disabled': { label: '未启用（需开启「自动电脑操作」）', tone: 'warn' },
       unknown: { label: '未知状态', tone: 'neutral' },
     }
 
     function cuaInstalledText(data) {
       if (data.cua.installed) return '已挂载（cua / cua_run_code）'
-      if (!data.cua.enabled) return '未挂载（自动电脑操作开关关闭）'
+      if (!data.cua.enabled) return '未挂载（需先开启「自动电脑操作」）'
       return '未挂载 — ' + (data.cua.lastError || '执行条件尚未满足，保持静默')
     }
 
@@ -180,9 +183,20 @@ window.__ModuleLoader__.load({
       }, [state.data, load])
 
       const data = state.data
-      const status = STATUS[data?.status] || STATUS.unknown
-      const setupReady = data?.status === 'ready' || data?.status === 'ready-off'
+      const cuaOff = data?.cua?.enabled === false
+      const statusKey = cuaOff ? 'cua-disabled' : data?.status
+      const status = STATUS[statusKey] || STATUS.unknown
+      const vmReady = data?.status === 'ready' || data?.status === 'ready-off'
+      const setupReady = vmReady
       const badge = data ? status : { label: state.loading ? '正在检查…' : '检查失败', tone: 'neutral' }
+      const setupLabel = setupReady
+        ? (cuaOff ? 'VM 已就绪（待开启自动电脑操作）' : 'VM 环境已就绪')
+        : busy === 'start-setup' ? '正在创建配置会话…' : '一键配置 CUA 虚拟机'
+      const setupTitle = setupReady
+        ? (cuaOff
+            ? 'VM 已完成配置，但内置「自动电脑操作」开关未开启；请先在插件页开启，开启后会自动挂载 CUA 工具'
+            : 'VM 已完成配置并通过体检，无需再次运行一键配置')
+        : undefined
       const display = data?.display
       const secondaries = secondariesOf(display)
       const sizes = display?.sizes || FALLBACK_SIZES
@@ -196,9 +210,13 @@ window.__ModuleLoader__.load({
         h('p', { className: 'cvm-intro' },
           '把「自动电脑操作」限定在独立的 Windows 10/11 Hyper-V 虚拟机中：CUA 只能看到并操作 guest 的窗口、鼠标、键盘和剪贴板；宿主机的屏幕、前台窗口和剪贴板不受影响。'),
         state.error ? h('p', { className: 'cvm-notice', role: 'alert' }, '无法读取状态：' + state.error + '。请确认 DSH 的 Web 服务仍在运行。') : null,
+        cuaOff
+          ? h('div', { className: 'cvm-gate-alert', role: 'alert', 'data-cua-vm-gate': 'cua-disabled' },
+              h('strong', null, 'CUA 工具未挂载：'), '请先在「插件 → 内置插件配置」开启「自动电脑操作」。VM 就绪不等于 CUA 可用。')
+          : null,
         h('div', { className: 'cvm-card' },
           h('div', { className: 'cvm-status-line' },
-            h('span', { className: 'cvm-badge', 'data-tone': badge.tone, 'data-cua-vm-status': data?.status || 'loading' }, badge.label),
+            h('span', { className: 'cvm-badge', 'data-tone': badge.tone, 'data-cua-vm-status': statusKey || 'loading' }, badge.label),
             h('p', { className: 'cvm-message' }, data?.message || (state.loading ? '正在检查 VM、SSH 和 guest agent…' : '尚未收到状态')),
           ),
           data ? h('dl', { className: 'cvm-grid' },
@@ -207,17 +225,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'cvm-pair' }, h('dt', null, 'guest agent'), h('dd', null, data.agentReachable === true ? '可达' : data.agentReachable === false ? '尚未可达' : 'VM 未运行，未检测')),
             h('div', { className: 'cvm-pair' }, h('dt', null, 'CUA provider'), h('dd', null, cuaInstalledText(data))),
           ) : null,
-          data && !data.cua.enabled
-            ? h('p', { className: 'cvm-notice' }, '「自动电脑操作」开关当前未开启，因此 CUA 工具不会挂载。可在「插件 → 自动电脑操作」中开启；本页的一键配置入口仍然可用。')
-            : null,
           h('div', { className: 'cvm-actions' },
             h(Button, {
               size: 'sm',
               variant: 'primary',
               disabled: Boolean(busy) || state.loading || !data || setupReady,
-              title: setupReady ? 'VM 已完成配置并通过体检，无需再次运行一键配置' : undefined,
+              title: setupTitle,
               onClick: () => runAction('start-setup'),
-            }, setupReady ? 'VM 环境已就绪' : busy === 'start-setup' ? '正在创建配置会话…' : '一键配置 CUA 虚拟机'),
+            }, setupLabel),
             h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy) || state.loading || !data, onClick: () => runAction('recheck') },
               busy === 'recheck' ? '正在刷新状态…' : '刷新状态'),
             data?.lastSetupSession?.sessionId
@@ -226,9 +241,13 @@ window.__ModuleLoader__.load({
           ),
           feedback ? h('p', { className: 'cvm-feedback', 'data-tone': feedback.tone, role: 'status' }, feedback.text) : null,
           h('p', { className: 'cvm-hint' },
-            setupReady
-              ? 'VM 已完成配置并通过体检，无需重复执行「一键配置」。若环境发生变化，可点「刷新状态」重新执行完整检测；本页也会每 15 秒自动复检。'
-              : '点击「一键配置」会新建一个独立的「配置 CUA 虚拟机」会话，由该会话运行体检并补齐配置。它不是全程无人值守：可能需要管理员权限、重启，以及自备或确认 Windows 10/11 ISO/授权。未点击时，插件不会自动改动 VM 或宿主。'),
+            cuaOff
+              ? setupReady
+                ? 'VM 已完成配置，无需重复执行「一键配置」；请先开启「自动电脑操作」，开启后本页会自动复检并挂载 CUA 工具。'
+                : '点击「一键配置」可补齐 VM 配置；但即使 VM 就绪，仍需在插件页开启「自动电脑操作」才会挂载 CUA 工具。'
+              : setupReady
+                ? 'VM 已完成配置并通过体检，无需重复执行「一键配置」。若环境发生变化，可点「刷新状态」重新执行完整检测；本页也会每 15 秒自动复检。'
+                : '点击「一键配置」会新建一个独立的「配置 CUA 虚拟机」会话，由该会话运行体检并补齐配置。它不是全程无人值守：可能需要管理员权限、重启，以及自备或确认 Windows 10/11 ISO/授权。未点击时，插件不会自动改动 VM 或宿主。'),
           h('p', { className: 'cvm-hint' },
             '未就绪时插件保持静默：不挂载 CUA 工具、不弹窗、不回退到宿主机 CUA。配置完成后本页会自动复检；运行中 VM 掉线时，当前 CUA 调用会返回错误，但不会操作宿主机。'),
           h('details', { className: 'cvm-details', open: showDetails, onToggle: (event) => setShowDetails(event.currentTarget.open) },

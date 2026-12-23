@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "CUA VM (dsh-cua-vm)",
+    "description": "Runs DSH Computer Use inside a dedicated Windows 10/11 Hyper-V VM, with on-demand startup, a setup/status page, and an optional host-visible VMConnect window."
+  }
+}

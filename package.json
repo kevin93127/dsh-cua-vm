@@ -1,6 +1,6 @@
 {
   "name": "dsh-cua-vm",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "DSH Computer Use provider that keeps screen, mouse, keyboard and clipboard operations inside a dedicated Windows 10/11 Hyper-V VM.",
   "keywords": [
     "dsh",
@@ -29,7 +29,8 @@
     ".": "./index.mjs",
     "./api": "./api.mjs",
     "./client": "./client.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "index.mjs",
@@ -39,6 +40,7 @@
     "client.js",
     "cordis.patch.yml",
     "icon.svg",
+    "locale/*.json",
     "README.md",
     "docs",
     "scripts",
@@ -49,6 +51,9 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "dsh": ">=0.3.0-rc.2"
   },
   "dsh": {
     "bundle": {

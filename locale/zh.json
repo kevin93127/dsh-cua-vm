@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "CUA 虚拟机 (dsh-cua-vm)",
+    "description": "把 DSH 自动电脑操作限定在独立的 Windows 10/11 Hyper-V 虚拟机：按需启停、设置页与一键配置，并可选宿主桌面 VMConnect 可视化窗口。"
+  }
+}

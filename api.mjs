@@ -132,8 +132,12 @@ async function describeStatus(runtime) {
   else if (last.state === 'Running') { status = 'vm-running-agent-unreachable'; message = 'VM 正在运行，但 guest agent / SSH 尚未就绪（可能仍在启动，或 guest 已锁屏）。' }
   else if (['Off', 'Saved', 'Paused', 'Suspended'].includes(last.state)) { status = 'ready-off'; message = `VM 当前为 ${last.state}；首次 CUA 调用时会自动启动。` }
   else { status = 'unknown'; message = `VM 状态：${last.state}` }
-  if (!enabled) message = (message ? message + ' ' : '') + '（自动电脑操作开关当前未开启）'
-  else if (status === 'ready' || status === 'ready-off') {
+  if (!enabled) {
+    const vmPart = ['Off', 'Saved', 'Paused', 'Suspended'].includes(last.state)
+      ? `VM 当前为 ${last.state}；`
+      : message ? message.replace(/。$/, '；') : ''
+    message = vmPart + '内置「自动电脑操作」开关未开启，CUA 工具不会挂载。'
+  } else if (status === 'ready' || status === 'ready-off') {
     if (installed) message += ' CUA provider 已挂载。'
     else if (shared.lastError) message += ' CUA provider 未挂载：' + shared.lastError
   }
