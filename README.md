@@ -7,7 +7,12 @@ CUA 的截图、UIA、鼠标、键盘与剪贴板默认全部发生在 guest；�
 - 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
 - 显示名称：插件页中文 `CUA 虚拟机 (dsh-cua-vm)`、英文 `CUA VM (dsh-cua-vm)`；配置页 `CUA 虚拟机`
-- 当前版本：`0.2.5`（宿主切换验证版）
+- 当前版本：`0.2.6`（宿主切换验证版）
+
+## 0.2.6 更新
+
+- **修复 0.2.3 起 CUA 请求被 stdin activity 监听吞掉导致 `NATIVE_EOF`**：0.2.3 在 `SshChannel` 构造时就 `this.stdin.on('data', onActivity)`，使 `stdin` 立即进入 flowing 模式；而 `this.stdin.pipe(child.stdin)` 要等异步 `lifecycle.ensureReady()` 完成后才建立，DSH 在该窗口期写入的 CUA 请求（如 `getCapabilities`/`listApps`）被 data 监听消费、未送到 guest helper。helper 只收到 hello、等待请求约 30–60 秒后关闭连接，于是宿主报 `NATIVE_EOF: Native connection ended; acquire fresh application handles`。现在 activity 监听改到 `this.stdin.pipe(child.stdin)` 之后才挂载；pipe 前的请求由 PassThrough 缓冲不丢失。
+- 该问题与 guest agent 无关（A/B 回退旧版单 helper agent 仍复现）；0.2.4 的自动重启和 0.2.5 的显示修复保持不变。
 
 ## 0.2.5 更新
 
