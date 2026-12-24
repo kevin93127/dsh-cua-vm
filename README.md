@@ -7,7 +7,7 @@
 - 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
 - 显示名称：插件页中文 `CUA 虚拟机 (dsh-cua-vm)`、英文 `CUA VM (dsh-cua-vm)`；配置页 `CUA 虚拟机`
-- 当前版本：`0.2.10`（任务级宿主机 CUA）
+- 当前版本：`0.2.11`（任务级宿主机 CUA）
 
 ## 目的与限制
 
@@ -25,6 +25,12 @@
 - **宿主切换边界**：默认/仅 VM 模式下 CUA 不操作宿主；auto 模式只有 agent 判定为宿主独有能力并调用 `cua_target`、且你确认后才临时切宿主（15 分钟会话租约、本轮结束或 agent 释放自动回切、跨会话互斥）；手动模式只由设置页按钮改变指向，不会自动回切。目标判断由 agent 按 system prompt 做出，不是独立分类器。切换宿主会释放 VM provider、关闭窗口并按生命周期停止 VM；切回后首次 CUA 需按需重启 VM（窗口/分辨率随后恢复）。
 - **尚未在真实 desktop 验证的部分**：auto 模式的 `turn/end`/`agent/disposed` 自动回切、15 分钟 TTL 回切、跨会话互斥（已实现但未真实触发）；0.2.4 guest 基本会话自动重启流程未触发；Win10 guest 完整 E2E、多副屏选择 UI、真实 npm 市场安装 UI 流程未实测。
 - **功能边界**：不共享 host↔guest 剪贴板；不导入宿主浏览器 profile/cookie；不自动同步语言/输入法/区域格式；共享文件夹仅同步指定目录，只覆盖/复制不删除；guest 默认 host-only 无外网，必须显式开启 NAT/代理才能联网；VM 可视化是 VMConnect 可交互窗口（非只读预览），会抢占焦点，宿主截屏/录屏会包含 guest；guest 锁屏需手动解锁；UAC 安全桌面需通过可视化确认或显式关闭 UAC（重启 guest 生效）。更细项见下文「已知限制」。
+
+## 0.2.11 更新
+
+- **设置页顶部说明文案对齐三模式**：原「把自动电脑操作限定在 Hyper-V 虚拟机中：CUA 只能看到并操作 guest…宿主机不受影响」已过时；改为「默认把自动电脑操作放在独立的 Windows 10/11 Hyper-V 虚拟机中：CUA 在 VM 内独立操作、不打扰宿主；可在下方 CUA 模式选择 优先 VM CUA / 仅使用 VM CUA / 手动切换。切到宿主 CUA 时，CUA 会操作宿主桌面。」
+- **更新设置界面截图**：重拍 `assets/screenshots/cua-vm-settings.png`（当前设置页顶部已就绪状态）并新增 `assets/screenshots/cua-vm-cua-modes.png`（CUA 模式三选项完整区域）；同步 `screenshots.json` 与 README 截图段。
+- 无功能逻辑改动；版本 0.2.11。
 
 ## 0.2.10 更新
 
@@ -344,11 +350,15 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 
 以下截图来自 DSH 0.16.0 的真实测试环境。
 
-「设置 → CUA 虚拟机」状态页：
+「设置 → CUA 虚拟机」状态页（顶部说明已对齐三模式；0.2.11 实拍）：
 
 ![设置 → CUA 虚拟机](assets/screenshots/cua-vm-settings.png)
 
-CUA 操作发生在 guest 内（宿主机界面不受影响）：
+设置页的「CUA 模式」区域（优先 VM CUA 按需自动切换 / 仅使用 VM CUA / 手动切换）：
+
+![CUA 模式设置](assets/screenshots/cua-vm-cua-modes.png)
+
+CUA 在 guest 内独立操作（默认不打扰宿主使用）：
 
 ![guest 内 PowerShell ISE](assets/screenshots/guest-ise.png)
 

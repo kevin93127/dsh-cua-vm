@@ -420,7 +420,7 @@ window.__ModuleLoader__.load({
       return h('section', { className: 'cvm-section', 'data-cua-vm-settings': true, 'aria-busy': state.loading || Boolean(busy) },
         h('h2', { className: 'cvm-heading' }, 'CUA 虚拟机'),
         h('p', { className: 'cvm-intro' },
-          '把「自动电脑操作」限定在独立的 Windows 10/11 Hyper-V 虚拟机中：CUA 只能看到并操作 guest 的窗口、鼠标、键盘和剪贴板；宿主机的屏幕、前台窗口和剪贴板不受影响。'),
+          '默认把「自动电脑操作」放在独立的 Windows 10/11 Hyper-V 虚拟机中：CUA 在 VM 内独立操作、不打扰宿主；可在下方「CUA 模式」选择「优先 VM CUA」（仅宿主独有能力经你确认后临时切到宿主）、「仅使用 VM CUA」或「手动切换」。切到宿主 CUA 时，CUA 会操作宿主桌面。'),
         state.error ? h('p', { className: 'cvm-notice', role: 'alert' }, '无法读取状态：' + state.error + '。请确认 DSH 的 Web 服务仍在运行。') : null,
         cuaOff
           ? h('div', { className: 'cvm-gate-alert', role: 'alert', 'data-cua-vm-gate': 'cua-disabled' },
