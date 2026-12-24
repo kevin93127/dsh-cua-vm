@@ -1,7 +1,7 @@
 {
   "name": "dsh-cua-vm",
   "version": "0.2.10",
-  "description": "DSH Computer Use provider that keeps screen, mouse, keyboard and clipboard operations inside a dedicated Windows 10/11 Hyper-V VM.",
+  "description": "DSH Computer Use provider that isolates autonomous screen, mouse, keyboard and clipboard operations in a dedicated Windows 10/11 Hyper-V VM by default (purpose: keep host CUA opt-in only), with VM-first auto / VM-only / manual CUA modes. Requires a prepared Hyper-V guest, administrator rights and the built-in Computer Use switch; Windows only; cannot auto-install a guest or serve as a hardened anti-escape sandbox.",
   "keywords": [
     "dsh",
     "dsh-plugin",
