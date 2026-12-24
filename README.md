@@ -7,19 +7,29 @@ CUA 的截图、UIA、鼠标、键盘与剪贴板默认全部发生在 guest；�
 - 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
 - 显示名称：插件页中文 `CUA 虚拟机 (dsh-cua-vm)`、英文 `CUA VM (dsh-cua-vm)`；配置页 `CUA 虚拟机`
-- 当前版本：`0.2.8`（任务级宿主机 CUA）
+- 当前版本：`0.2.9`（任务级宿主机 CUA）
+
+## 0.2.9 更新
+
+- **修复共享文件夹反馈显示错位**：共享文件夹启用/停用与「自动同步 host→guest」开关此前复用 `applyGuest`，反馈被写入 `guestFeedback`，错误显示在「guest 环境」卡片底部。现在这两个开关的反馈写入 `sharedFeedback`，显示在「共享文件夹（host ↔ guest）」卡片内；guest UAC/时区反馈仍在 guest 环境卡片。
+- **设置页原「宿主 CUA 切换（实验性验证）」升级为正式「CUA 模式」设置区域**，提供三种模式（默认模式 1）：
+  1. **优先 VM CUA，按会话需要自动切换（默认）**：普通任务全部在隔离 VM 中运行；仅当会话任务明确要求操作宿主 DSH 客户端、安装/更新/调试宿主插件、修改宿主配置，或必须操作宿主桌面应用/文件时，agent 才会通过 `cua_target` 申请临时切到宿主 CUA（需用户确认），完成后可主动切回或本轮结束自动切回 VM；15 分钟租约、跨会话互斥沿用 0.2.8。
+  2. **仅使用 VM CUA**：任何 CUA 操作都只在隔离 VM 中执行，`cua_target(host)` 被拒绝，绝不切宿主。宿主相关能力受限或无法完成，例如：操作宿主 DSH 客户端、安装/更新/调试宿主插件、修改宿主配置、操作宿主桌面应用（如宿主 Chrome/Excel）或读取宿主文件。
+  3. **手动切换**：CUA 指向环境只由设置页的「切到宿主 CUA」/「切回 VM CUA」按钮改变；插件不会按任务自动切换、不会轮末回切、也没有租约超时自动回切；`cua_target` 不再改变目标。
+- 模式选择持久化在状态目录 `cua-mode.json`（默认 `auto`）；切换模式时会先将 CUA 切回 VM 并清理任何自动租约/待确认占位。设置页手动按钮仅在「手动切换」模式下显示；`cua_target` 在仅 VM 模式拒绝 host、在手动模式不切换目标。
+- API：新增 `set-cua-mode`（`mode: auto|vm|manual`）与 `manual-cua-target`（仅手动模式可用的 `target: host|vm`）；移除仅供 0.2.7 实验板块使用的 `host-proto` / `host-proto-session` / `host-proto-read` 调试 action。
 
 ## 0.2.8 更新
 
 - **正式任务级宿主 CUA 自动切换（`cua_target` 工具）**：默认仍全部在隔离 VM 中运行；agent 根据当前用户任务按 system prompt 指引判断——仅当任务明确要求操作宿主 DSH 客户端、安装/更新/调试宿主插件、修改宿主配置或必须操作宿主桌面应用/文件时，调用 `cua_target({ target:"host", reason })` 申请临时切到宿主 CUA。
 - **用户确认**：`target:"host"` 会通过 DSH 用户问题/确认 UI 展示 `reason` 并让用户选择「允许临时切换到宿主 CUA」或「保持 VM CUA」；拒绝/跳过则不切换。
 - **租约与自动回切**：宿主模式为会话级临时租约（15 分钟 TTL）；`session/event` 的 `turn/end` 或会话 agent 被释放时自动切回 VM；也可在宿主工作完成后立即调用 `cua_target({ target:"vm" })` 主动切回。
-- **跨会话互斥**：同一时间只允许一个会话持有宿主租约；其他会话请求 host 或试图切回会被拒绝并返回持有者提示；设置页手动调试入口与租约互不抢占。
-- 设置页底部「宿主 CUA 切换（实验性验证）」卡片保留为手动调试/应急入口；正式流程由 agent 调用 `cua_target`，不依赖用户设置开关。仍需验证后再决定是否将实验性手动入口收敛。
+- **跨会话互斥**：同一时间只允许一个会话持有宿主租约；其他会话请求 host 或试图切回会被拒绝并返回持有者提示。
+- 正式流程由 agent 调用 `cua_target`，不依赖用户设置开关。（0.2.9 起设置页提供正式「CUA 模式」设置：优先 VM 自动切换 / 仅 VM / 手动切换。）
 
 ## 0.2.7 更新
 
-- **设置页新增「宿主 CUA 切换（实验性验证）」卡片**：显示当前 CUA 目标（VM `cua-vm` / 宿主 `cua-windows`）、VM/宿主 provider 安装状态与宿主 cua-windows 可用性；提供「切到宿主 CUA」「切回 VM CUA」按钮，显示切换进度（首次宿主挂载可能约 60 秒）、耗时与失败原因。
+- **设置页新增「宿主 CUA 切换（实验性验证）」卡片（0.2.9 起改造为正式「CUA 模式」设置区域）**：显示当前 CUA 目标（VM `cua-vm` / 宿主 `cua-windows`）、VM/宿主 provider 安装状态与宿主 cua-windows 可用性；提供「切到宿主 CUA」「切回 VM CUA」按钮，显示切换进度（首次宿主挂载可能约 60 秒）、耗时与失败原因。
 - 用途：在真实 DSH Desktop 会话中验证宿主 CUA 热切换、首次挂载耗时及切回 VM 后 CUA 恢复；**仍是实验性调试入口，不是正式的任务级自动切换**。切到宿主后 `cua_run_code` 会操作宿主桌面；完成验证请立即切回 VM。切换会释放并重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。
 
 ## 0.2.6 更新
@@ -45,7 +55,7 @@ CUA 的截图、UIA、鼠标、键盘与剪贴板默认全部发生在 guest；�
 - **能力配置项**：guest 分辨率自动跟随/手动覆盖、联网代理（直连/宿主代理/自定义）、guest 环境（关闭 UAC 开关、时区跟随/自定义）、共享文件夹（SSH 双向同步，默认关闭）、VM 生命周期设置、doctor 资源告警；详见下文。
 - **guest agent 多客户端修复**：`dsh-cua-windows.exe` 为每用户会话单实例，helper 是共享的；`guest/agent.mjs` 改为客户端引用计数，只有最后一个客户端退出才发送 close/关闭 helper，避免一个客户端退出踢断其他客户端（如真实 desktop 与测试 host 同时使用）。
 - **显示/CUA 解耦（0.2.4 已调整）**：0.2.3 曾把 `onReady` 中的窗口显示、guest 分辨率与自动共享同步全部改为后台；0.2.4 调整为窗口/基本会话准备先于 CUA 通道完成，仅 guest 分辨率与共享同步后台执行。
-- **实验性宿主切换调试接口（仅验证用）**：`POST /api/cua-vm` 支持 `action:'host-proto'`（`target:'host'|'vm'`）在 VM provider 与宿主 `cua-windows` provider 之间热切换；`host-proto-session` / `host-proto-read` 仅用于测试会话。**这不是最终的任务级自动切换**：没有自动目标判断、确认弹窗、租约/自动回切、跨会话守卫；默认仍为 VM，不会自动切换或回退宿主。正式自动切换在验证通过后再实现。
+- **实验性宿主切换调试接口（0.2.3 引入，0.2.9 已移除）**：`host-proto` / `host-proto-session` / `host-proto-read` 调试 action 已删除；由正式「CUA 模式」设置（自动/仅 VM/手动）与 `cua_target` 工具取代。
 - 说明：`guest/agent.mjs` 需更新到 guest `C:\cua-vm\agent.mjs` 并重启 `DSH-CUA-VM-Agent` 才会生效（当前测试 VM 已更新）。
 
 ## 特性

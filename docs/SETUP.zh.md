@@ -113,16 +113,16 @@ Get-NetIPAddress -InterfaceAlias 'vEthernet (DSH-CUA-Internal)' -AddressFamily I
 4. 用户在「设置 → CUA 虚拟机 → VM 可视化」打开开关并选择模式（适配副屏 / 右下角 / 左下角）。若 guest 基本会话设置尚未生效，插件会自动写入该键、重启 guest 一次并等待就绪，然后打开窗口；设置页会显示进度/失败原因。若自动重启失败，可按上面 1–3 步用 guest 管理员手动处理。
 5. VM 窗口是 VMConnect 基本会话、可交互；若自动流程失败后看到「显示配置/增强会话」对话框，说明基本会话设置仍未生效，请先按上面步骤重启 guest，不要继续在增强会话中操作。
 
-### E1. 正式任务级宿主 CUA 切换（0.2.8+）
+### E1. CUA 模式（0.2.9+）
 
-- 默认：所有 CUA 操作都在隔离 VM 内。agent 根据任务判断是否需要宿主（如操作宿主 DSH 客户端、安装/更新/调试插件、修改宿主配置、操作宿主桌面应用/文件），通过 system prompt 指引决定。
-- agent 调用 `cua_target({ target: "host", reason: "..." })` 申请临时宿主 CUA；DSH 确认 UI 弹出问题（含 reason），用户选择「允许临时切换到宿主 CUA」后才切换；拒绝/跳过则保持 VM，不重试。
-- 宿主 CUA 是会话级租约（15 分钟 TTL）；本轮 `turn/end` 或会话释放时自动切回 VM；agent 完成宿主操作后应主动调用 `cua_target({ target: "vm" })`。同一时间只有一个会话可持有宿主租约，其他会话会被拒绝。
-- 设置页底部手动调试卡片保留用于验证/应急；正式任务不需要用户操作设置开关。
+设置页「CUA 模式」提供三种选择（持久化到状态目录 `cua-mode.json`，默认 `auto`）：
 
-### E2. 宿主 CUA 热切换验证（实验性，仅 0.2.7+）
+1. **优先 VM CUA，按会话需要自动切换（默认）**：普通任务全部在隔离 VM 中；仅当会话任务明确要求操作宿主 DSH 客户端、安装/更新/调试宿主插件、修改宿主配置，或必须操作宿主桌面应用/文件时，agent 通过 `cua_target({ target: "host", reason })` 申请临时切换；DSH 弹出确认问题（允许临时切换到宿主 CUA / 保持 VM CUA），用户同意后才切宿主。宿主租约 15 分钟 TTL，本轮 `turn/end` 或 `agent/disposed` 自动切回 VM；也可调用 `cua_target({ target: "vm" })` 主动切回；同一时间仅一个会话可持有租约。
+2. **仅使用 VM CUA**：任何 CUA 操作只在隔离 VM 中；`cua_target(host)` 被拒绝，绝不切宿主。宿主相关任务会受限或无法完成，例如操作宿主 DSH 客户端、安装/更新/调试插件、修改宿主配置、操作宿主桌面应用（宿主 Chrome/Excel 等）或读取宿主文件。
+3. **手动切换**：CUA 指向环境只由设置页的「切到宿主 CUA」/「切回 VM CUA」按钮改变；插件不会按任务自动切换、不会轮末或超时自动回切；`cua_target` 不改变目标（会提示用户到设置页手动切换）。切到宿主后 `cua_run_code` 会操作宿主桌面；切换会释放/重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。
 
-设置页底部「宿主 CUA 切换（实验性验证）」卡片用于真实环境验证：显示当前目标（VM `cua-vm` / 宿主 `cua-windows`）、provider 状态，并有「切到宿主 CUA」「切回 VM CUA」按钮。切到宿主后 `cua_run_code` 会操作宿主桌面，**完成验证应立即切回 VM**。首次宿主挂载可能约 60 秒；切换会释放/重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。这不是任务级自动切换（自动判定、确认、租约回切尚未实现）。
+- 切换模式时会先把 CUA 切回 VM，并清理自动租约/待确认占位；手动按钮只在手动模式下显示。
+- 0.2.7–0.2.8 的实验性 `host-proto` / `host-proto-session` / `host-proto-read` 调试 action 已在 0.2.9 移除；对应接口为 `set-cua-mode` / `manual-cua-target`。
 
 ### F. VM 联网（NAT 外网，默认关闭；设置页开关立即生效）
 

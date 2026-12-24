@@ -19,6 +19,7 @@ import { listMonitors } from './lib/display.mjs'
 import { DISPLAY_MODES, DISPLAY_SIZES, GUEST_RESOLUTIONS, displayFile, writeSavedDisplay, resolveGuestResolution } from './lib/display-config.mjs'
 import { normalizeNetwork, writeSavedNetwork } from './lib/network-config.mjs'
 import { normalizeGuestConfig, writeSavedGuestConfig, IDLE_SHUTDOWN_OPTIONS } from './lib/guest-config.mjs'
+import { CUA_MODES, writeSavedCuaMode } from './lib/cua-mode.mjs'
 
 export const name = 'cua-vm-api'
 export const inject = []
@@ -310,6 +311,7 @@ async function describeStatus(runtime) {
     },
     ssh: { host: runtime.options.ssh.host, port: runtime.options.ssh.port, user: runtime.options.ssh.user },
     lastSetupSession: shared.lastSetupSession ?? null,
+    cuaMode: shared.cuaMode ?? 'auto',
     proto: shared.proto?.state?.() ?? null,
     display,
     network,
@@ -596,33 +598,28 @@ function registerApi(scope, runtime) {
             const result = await startSetupSession(scope, runtime)
             return sendJson(res, 200, { ok: true, ...result })
           }
-          if (body?.action === 'host-proto-session') {
-            const dir = path.join(runtime.options.stateDir, 'proto-workspace')
-            fs.mkdirSync(dir, { recursive: true })
-            const created = await scope.sessionController.create({ cwd: dir })
-            await scope.sessionController.prompt({
-              requestId: randomUUID(), sessionId: created.sessionId, mode: 'queue',
-              content: [{ type: 'text', text: String(body.prompt ?? '') }], clientTimeZone: 'Asia/Shanghai',
-            }, AbortSignal.timeout(30000))
-            return sendJson(res, 200, { ok: true, sessionId: created.sessionId })
-          }
-          if (body?.action === 'host-proto-read') {
+          if (body?.action === 'set-cua-mode') {
+            if (!CUA_MODES.includes(body.mode)) return sendJson(res, 400, { error: 'mode 必须为 auto | vm | manual' })
             try {
-              const state = await scope.sessionController.state({ sessionId: body.sessionId }, AbortSignal.timeout(15000))
-              const events = await scope.sessionController.events({ address: { kind: 'session', sessionId: body.sessionId }, maxMessages: 100 }, AbortSignal.timeout(15000))
-              return sendJson(res, 200, { ok: true, state, events })
+              if (typeof runtime.shared.setCuaMode === 'function') await runtime.shared.setCuaMode(body.mode)
+              else runtime.shared.cuaMode = writeSavedCuaMode(runtime.options.stateDir, body.mode)
+              runtime.log('cua mode updated from settings page: ' + body.mode)
+              return sendJson(res, 200, { ok: true, ...(await describeStatus(runtime)) })
             } catch (error) {
-              return sendJson(res, 500, { ok: false, error: error?.message ?? String(error) })
+              runtime.log('cua mode update failed: ' + (error?.stack || error))
+              return sendJson(res, 500, { error: error?.message ?? String(error) })
             }
           }
-          if (body?.action === 'host-proto') {
-            if (!['host', 'vm'].includes(body.target)) return sendJson(res, 400, { error: 'target must be host|vm' })
+          if (body?.action === 'manual-cua-target') {
+            if ((runtime.shared.cuaMode ?? 'auto') !== 'manual') return sendJson(res, 400, { error: '只有「手动切换」模式才能手动改变 CUA 目标。' })
+            if (!['host', 'vm'].includes(body.target)) return sendJson(res, 400, { error: 'target 必须为 host | vm' })
             try {
               const proto = await runtime.shared.proto.switchTo(body.target)
+              runtime.log('manual CUA target switched from settings page: ' + body.target)
               return sendJson(res, 200, { ok: true, proto, ...(await describeStatus(runtime)) })
             } catch (error) {
-              runtime.log('host-proto switch failed: ' + (error?.stack || error))
-              return sendJson(res, 500, { error: error?.message ?? String(error), proto: runtime.shared.proto?.state?.() ?? null })
+              runtime.log('manual CUA target switch failed: ' + (error?.stack || error))
+              return sendJson(res, 500, { error: error?.message ?? String(error) })
             }
           }
           if (body?.action === 'set-display') {
@@ -648,7 +645,7 @@ function registerApi(scope, runtime) {
             const sharedResult = await syncSharedFolder(runtime, body.direction)
             return sendJson(res, 200, { ok: true, sharedResult, ...(await describeStatus(runtime)) })
           }
-          return sendJson(res, 400, { error: '未知 action；支持 start-setup / recheck / set-display / set-network / set-guest-settings / shared-folder' })
+          return sendJson(res, 400, { error: '未知 action；支持 start-setup / recheck / set-cua-mode / manual-cua-target / set-display / set-network / set-guest-settings / shared-folder' })
         }
         return sendJson(res, 404, { error: 'not found' })
       } catch (error) {

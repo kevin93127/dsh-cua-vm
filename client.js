@@ -79,6 +79,23 @@ window.__ModuleLoader__.load({
       'bottom-left': '固定在左下角',
       secondary: '适配副屏',
     }
+    const CUA_MODE_OPTIONS = [
+      {
+        value: 'auto',
+        title: '优先 VM CUA，按会话需要自动切换',
+        description: '默认。普通任务全部在隔离 VM 中运行；仅当会话任务明确要求操作宿主 DSH 客户端、安装/更新/调试宿主插件、修改宿主配置，或必须操作宿主桌面应用/文件时，agent 才会通过 cua_target 申请临时切到宿主 CUA（需你的确认），宿主工作完成后或本轮结束自动切回 VM。可能触发自动切换的例子：在宿主 DSH 中安装/更新插件、修改宿主代理/DNS 等配置、操作宿主 Chrome/Excel、读取宿主本地文件。',
+      },
+      {
+        value: 'vm',
+        title: '仅使用 VM CUA',
+        description: '任何 CUA 操作都只在隔离 VM 中进行，不会切换到宿主。宿主相关任务会受限或无法完成，例如：操作宿主 DSH 客户端、安装/更新/调试插件、修改宿主配置、操作宿主桌面应用（如宿主 Chrome/Excel）或读取宿主文件。',
+      },
+      {
+        value: 'manual',
+        title: '手动切换',
+        description: 'CUA 指向的环境只由你在下方按钮手动切换；插件不会根据任务、轮末或超时自动切换。适合需要明确控制每次 CUA 在宿主还是 VM 中执行的场景。',
+      },
+    ]
     const FALLBACK_SIZES = {
       small: { label: '小（480×270）', width: 480, height: 270 },
       medium: { label: '中（640×360）', width: 640, height: 360 },
@@ -109,8 +126,8 @@ window.__ModuleLoader__.load({
       const [lifecycleFeedback, setLifecycleFeedback] = useState(null)
       const [sharedBusy, setSharedBusy] = useState('')
       const [sharedFeedback, setSharedFeedback] = useState(null)
-      const [protoBusy, setProtoBusy] = useState('')
-      const [protoFeedback, setProtoFeedback] = useState(null)
+      const [cuaModeBusy, setCuaModeBusy] = useState('')
+      const [cuaModeFeedback, setCuaModeFeedback] = useState(null)
       const [proxyDraft, setProxyDraft] = useState({ mode: 'direct', host: '', port: '' })
       const [tzDraft, setTzDraft] = useState({ mode: 'follow', id: '' })
 
@@ -217,27 +234,58 @@ window.__ModuleLoader__.load({
         }
       }, [state.data, load])
 
-      const switchProto = useCallback(async (target) => {
-        setProtoBusy(target)
-        setProtoFeedback({ tone: 'ok', text: target === 'host' ? '正在切换到宿主 CUA（首次挂载可能需要约 60 秒；会先释放 VM provider）…' : '正在切回 VM CUA…' })
-        const startedAt = Date.now()
+      const applyCuaMode = useCallback(async (mode) => {
+        setCuaModeBusy('mode')
+        setCuaModeFeedback({ tone: 'ok', text: '正在切换 CUA 模式…' })
         try {
           const response = await fetch('/api/cua-vm', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ action: 'host-proto', target }),
+            body: JSON.stringify({ action: 'set-cua-mode', mode }),
           })
           const payload = await response.json().catch(() => null)
           if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
           if (payload?.display) setState({ loading: false, data: payload, error: null })
           else await load()
-          const mode = payload?.proto?.mode || target
-          setProtoFeedback({ tone: 'ok', text: (target === 'host' ? '已切到宿主 CUA' : '已切回 VM CUA') + '（当前目标：' + (mode === 'host' ? '宿主 cua-windows' : 'VM cua-vm') + '，耗时 ' + ((Date.now() - startedAt) / 1000).toFixed(1) + ' 秒）。' })
+          const option = CUA_MODE_OPTIONS.find((item) => item.value === mode)
+          const suffix = mode === 'manual'
+            ? ' 请在下方按钮手动选择 CUA 指向环境。'
+            : mode === 'vm'
+              ? ' 所有 CUA 操作将只在隔离 VM 中执行。'
+              : ' 普通任务使用 VM；任务需要时会通过 cua_target 请求确认并临时切换。'
+          setCuaModeFeedback({ tone: 'ok', text: '已切换为 CUA 模式：' + (option?.title || mode) + '。' + suffix })
         } catch (error) {
-          setProtoFeedback({ tone: 'error', text: '切换失败：' + makeError(error) })
+          setCuaModeFeedback({ tone: 'error', text: '切换 CUA 模式失败：' + makeError(error) })
           await load()
         } finally {
-          setProtoBusy('')
+          setCuaModeBusy('')
+        }
+      }, [load])
+
+      const switchManualTarget = useCallback(async (target) => {
+        setCuaModeBusy('target:' + target)
+        setCuaModeFeedback({ tone: 'ok', text: target === 'host' ? '正在手动切换到宿主 CUA…' : '正在手动切回 VM CUA…' })
+        const startedAt = Date.now()
+        try {
+          const response = await fetch('/api/cua-vm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ action: 'manual-cua-target', target }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
+          if (payload?.display) setState({ loading: false, data: payload, error: null })
+          else await load()
+          setCuaModeFeedback({
+            tone: 'ok',
+            text: (target === 'host' ? '已手动切到宿主 CUA' : '已手动切回 VM CUA') + '（耗时 ' + ((Date.now() - startedAt) / 1000).toFixed(1) + ' 秒）。' +
+              (target === 'host' ? ' 现在 cua / cua_run_code 会操作宿主桌面；完成后请点「切回 VM CUA」。' : ' 后续 CUA 将操作隔离 VM（VM 若已关机，首次调用会按需启动）。'),
+          })
+        } catch (error) {
+          setCuaModeFeedback({ tone: 'error', text: '手动切换 CUA 目标失败：' + makeError(error) })
+          await load()
+        } finally {
+          setCuaModeBusy('')
         }
       }, [load])
 
@@ -282,14 +330,15 @@ window.__ModuleLoader__.load({
         return payload
       }, [load])
 
-      const applyGuest = useCallback(async (patch, successText) => {
+      const applyGuest = useCallback(async (patch, successText, feedbackTarget = 'guest') => {
+        const setTargetFeedback = feedbackTarget === 'shared' ? setSharedFeedback : setGuestFeedback
         setGuestBusy('guest')
-        setGuestFeedback(null)
+        setTargetFeedback(null)
         try {
           const payload = await postGuestSettings(patch)
-          setGuestFeedback({ tone: 'ok', text: successText + (payload?.guestResult?.needsReboot ? ' 需要重启 guest 后生效。' : '') })
+          setTargetFeedback({ tone: 'ok', text: successText + (payload?.guestResult?.needsReboot ? ' 需要重启 guest 后生效。' : '') })
         } catch (error) {
-          setGuestFeedback({ tone: 'error', text: '应用 guest 设置失败：' + makeError(error) })
+          setTargetFeedback({ tone: 'error', text: (feedbackTarget === 'shared' ? '应用共享文件夹设置失败：' : '应用 guest 设置失败：') + makeError(error) })
           await load()
         } finally {
           setGuestBusy('')
@@ -426,6 +475,59 @@ window.__ModuleLoader__.load({
               'vm.error: ' + (data.vm.error || '—')
             ) : h('p', { className: 'cvm-hint' }, '尚未加载'),
           ),
+        ),
+        h('div', { className: 'cvm-display-card', 'data-cua-vm-cua-mode': true },
+          h('h3', { className: 'cvm-subheading' }, 'CUA 模式'),
+          h('p', { className: 'cvm-display-hint' },
+            '选择 CUA 的运行环境与切换方式。默认「优先 VM CUA」：普通任务全部在隔离 VM 中运行，只有会话任务明确需要宿主时才申请临时切换（需你确认）。'),
+          !data
+            ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取 CUA 模式…' : 'CUA 模式设置需要插件 API 可用。')
+            : h(React.Fragment, null,
+              h('fieldset', { className: 'cvm-options' },
+                h('legend', null, 'CUA 模式'),
+                CUA_MODE_OPTIONS.map((option) => h('label', { key: option.value, className: 'cvm-option', 'data-disabled': cuaModeBusy ? 'true' : 'false', 'data-cua-vm-cua-mode': option.value },
+                  h('input', {
+                    type: 'radio',
+                    name: 'cvm-cua-mode',
+                    value: option.value,
+                    checked: (data.cuaMode || 'auto') === option.value,
+                    disabled: Boolean(cuaModeBusy) || state.loading,
+                    onChange: () => void applyCuaMode(option.value),
+                  }),
+                  h('span', { className: 'cvm-option-body' },
+                    h('span', null, option.title, option.value === 'auto' ? h('span', { className: 'cvm-recommend' }, '默认') : null),
+                    h('span', { className: 'cvm-hint' }, option.description),
+                  ),
+                )),
+              ),
+              h('p', { className: 'cvm-hint', 'data-cua-vm-target-status': true },
+                '当前 CUA 指向：' + (data.proto?.mode === 'host' ? '宿主 cua-windows' : 'VM cua-vm') +
+                '（VM provider：' + (data.proto?.vm ? '已安装' : '未安装') + '；宿主 provider：' + (data.proto?.host ? '已安装' : '未安装') +
+                '；宿主 cua-windows：' + (data.proto?.hostAvailable === false ? '不可用' : '可用') + '）。'),
+              (data.cuaMode || 'auto') === 'manual'
+                ? h(React.Fragment, null,
+                  h('div', { className: 'cvm-actions' },
+                    h(Button, {
+                      size: 'sm',
+                      variant: 'primary',
+                      disabled: Boolean(cuaModeBusy) || state.loading || data.proto?.hostAvailable === false || data.proto?.mode === 'host',
+                      'data-cua-vm-manual-host': true,
+                      onClick: () => void switchManualTarget('host'),
+                    }, cuaModeBusy === 'target:host' ? '正在切到宿主 CUA…' : '切到宿主 CUA'),
+                    h(Button, {
+                      size: 'sm',
+                      variant: 'outline',
+                      disabled: Boolean(cuaModeBusy) || state.loading || data.proto?.mode === 'vm',
+                      'data-cua-vm-manual-vm': true,
+                      onClick: () => void switchManualTarget('vm'),
+                    }, cuaModeBusy === 'target:vm' ? '正在切回 VM CUA…' : '切回 VM CUA'),
+                  ),
+                  h('p', { className: 'cvm-hint' },
+                    '手动模式下插件不会自动切换，也不会在轮末或超时自动回切；只有点击上方按钮才会改变 CUA 指向。切到宿主后 cua_run_code 会操作宿主桌面；切换会释放并重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。'),
+                )
+                : null,
+              cuaModeFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': cuaModeFeedback.tone, role: 'status' }, cuaModeFeedback.text) : null,
+            ),
         ),
         h('div', { className: 'cvm-display-card', 'data-cua-vm-display': true },
           h('h3', { className: 'cvm-subheading' }, 'VM 可视化（宿主桌面窗口）'),
@@ -663,7 +765,7 @@ window.__ModuleLoader__.load({
                   checked: sharedFolder?.enabled === true,
                   disabled: Boolean(guestBusy) || state.loading,
                   'data-cua-vm-shared-toggle': true,
-                  onChange: (event) => void applyGuest({ sharedFolder: { enabled: event.target.checked } }, event.target.checked ? '共享文件夹已启用。' : '共享文件夹已停用。'),
+                  onChange: (event) => void applyGuest({ sharedFolder: { enabled: event.target.checked } }, event.target.checked ? '共享文件夹已启用。' : '共享文件夹已停用。', 'shared'),
                 }),
                 h('span', null, '启用共享文件夹（默认关闭）'),
               ),
@@ -673,7 +775,7 @@ window.__ModuleLoader__.load({
                   checked: sharedFolder?.autoSyncIn === true,
                   disabled: Boolean(guestBusy) || sharedFolder?.enabled !== true || state.loading,
                   'data-cua-vm-shared-auto': true,
-                  onChange: (event) => void applyGuest({ sharedFolder: { autoSyncIn: event.target.checked } }, event.target.checked ? '已开启 VM 就绪时自动同步 host→guest。' : '已关闭自动同步 host→guest。'),
+                  onChange: (event) => void applyGuest({ sharedFolder: { autoSyncIn: event.target.checked } }, event.target.checked ? '已开启 VM 就绪时自动同步 host→guest。' : '已关闭自动同步 host→guest。', 'shared'),
                 }),
                 h('span', null, '每次 CUA 通道就绪时自动同步 host→guest'),
               ),
@@ -743,37 +845,6 @@ window.__ModuleLoader__.load({
               h('p', { className: 'cvm-hint' },
                 '改动即时生效并保存到 guest.json，优先于 profile 配置。空闲关机只会在没有 CUA 通道打开且超过设定时间后触发；需要长时间网页操作时可设为「不自动关机」。'),
               lifecycleFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': lifecycleFeedback.tone, role: 'status' }, lifecycleFeedback.text) : null,
-            ),
-        ),
-        h('div', { className: 'cvm-display-card', 'data-cua-vm-host-proto': true },
-          h('h3', { className: 'cvm-subheading' }, '宿主 CUA 切换（实验性验证）'),
-          h('p', { className: 'cvm-display-hint' },
-            '手动调试/应急入口：临时把当前 CUA provider 从 VM 切换到宿主 cua-windows，或切回 VM。正式任务级切换由 agent 按任务调用 cua_target 工具（用户确认、每轮结束自动回切、跨会话互斥）；本卡片仅用于验证/应急。切到宿主后 cua_run_code 会操作宿主桌面；完成验证请立即切回 VM。切换会释放并重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。'),
-          !data
-            ? h('p', { className: 'cvm-hint' }, state.loading ? '正在读取切换状态…' : '宿主切换需要插件 API 可用。')
-            : h(React.Fragment, null,
-              h('p', { className: 'cvm-hint', 'data-cua-vm-proto-status': true },
-                '当前 CUA 目标：' + (data.proto?.mode === 'host' ? '宿主 cua-windows' : 'VM cua-vm') +
-                '（VM provider：' + (data.proto?.vm ? '已安装' : '未安装') + '；宿主 provider：' + (data.proto?.host ? '已安装' : '未安装') +
-                '；宿主 cua-windows：' + (data.proto?.hostAvailable === false ? '不可用' : '可用') + '）。'),
-              h('div', { className: 'cvm-actions' },
-                h(Button, {
-                  size: 'sm',
-                  variant: 'primary',
-                  disabled: Boolean(protoBusy) || state.loading || data.proto?.hostAvailable === false || data.proto?.mode === 'host',
-                  'data-cua-vm-proto-host': true,
-                  onClick: () => void switchProto('host'),
-                }, protoBusy === 'host' ? '正在切到宿主 CUA…' : '切到宿主 CUA'),
-                h(Button, {
-                  size: 'sm',
-                  variant: 'outline',
-                  disabled: Boolean(protoBusy) || state.loading || data.proto?.mode === 'vm',
-                  'data-cua-vm-proto-vm': true,
-                  onClick: () => void switchProto('vm'),
-                }, protoBusy === 'vm' ? '正在切回 VM CUA…' : '切回 VM CUA'),
-              ),
-              protoFeedback ? h('p', { className: 'cvm-feedback', 'data-tone': protoFeedback.tone, role: 'status' }, protoFeedback.text) : null,
-              data.proto?.error ? h('p', { className: 'cvm-notice', role: 'alert' }, '上次切换错误：' + data.proto.error) : null,
             ),
         ),
       )
