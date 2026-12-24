@@ -1,8 +1,8 @@
 # dsh-cua-vm
 
-把 DeepSeek Harness（DSH）的「自动电脑操作（Computer Use）」限定在一台独立的 Windows 10/11 Hyper-V 虚拟机里的 DSH 插件。
+把 DeepSeek Harness（DSH）的「自动电脑操作（Computer Use）」默认放在一台独立的 Windows 10/11 Hyper-V 虚拟机里运行的 DSH 插件，并提供**可选的用户确认式宿主 CUA 切换**。
 
-CUA 的截图、UIA、鼠标、键盘与剪贴板默认全部发生在 guest；插件用 VM 后端的 `cua-vm` 替换 DSH 内置的宿主 `cua-windows`，**默认永不回退到宿主机 CUA**。0.2.3 起包含实验性的宿主切换调试接口（仅用于真实环境验证，尚未接入任务级自动路由）。
+默认 CUA 的截图、UIA、鼠标、键盘与剪贴板都发生在 guest：插件用 VM 后端的 `cua-vm` 替换 DSH 内置的宿主 `cua-windows`；执行条件不满足时静默门控，不会静默切到宿主。当前版本（0.2.10）通过设置页「**CUA 模式**」提供三种模式——**优先 VM CUA，按会话需要自动切换（默认）／仅使用 VM CUA／手动切换**；宿主切换只用于宿主独有能力（操作宿主 DSH 客户端本身、管理宿主插件、修改宿主侧配置、操作仅宿主可见的窗口/未共享路径）。任务级宿主切换由 `cua_target` 工具发起，带用户确认、15 分钟会话租约、轮末自动回切与跨会话互斥。详见下文「CUA 模式与任务级宿主切换」。
 
 - 运行环境：DSH 0.16.0（`dsh` 0.3.0-rc.2），host Windows 11 x64（DSH Desktop 官方支持并已实测）；host Windows 10 2004+ x64 为 best-effort（未实测）；guest 支持 Windows 10 2004+（build 19041+）x64 或 Windows 11 x64
 - 包名：`dsh-cua-vm`
@@ -66,30 +66,51 @@ CUA 的截图、UIA、鼠标、键盘与剪贴板默认全部发生在 guest；�
 
 ## 特性
 
-- **完整替换宿主 CUA**：共享 DSH 的 `cua` / `cua_run_code`、工具审批、应用授权与截图机制，但 `listApps`、窗口、UIA、输入和剪贴板都只针对 guest。
-- **静默门控**：执行条件不满足（VM 未配置、Hyper-V 不可用等）时，不挂载 CUA 工具、不弹窗、不改动宿主界面，也不回退 host CUA；条件补齐后自动挂载。
+- **默认在隔离 VM 中运行 CUA**：共享 DSH 的 `cua` / `cua_run_code`、工具审批、应用授权与截图机制；默认（auto 优先 VM / 仅 VM）`listApps`、窗口、UIA、输入和剪贴板针对 guest。只有在 auto 模式下经用户确认的临时宿主任务，或用户在手动模式点击「切到宿主 CUA」后，才改由宿主 `cua-windows` 提供 CUA。
+- **CUA 模式（设置页）**：`优先 VM CUA，按会话需要自动切换`（默认）／`仅使用 VM CUA`／`手动切换`，见下节。
+- **任务级宿主切换（`cua_target`）**：仅宿主独有能力可申请切宿主；用户确认后临时切换；15 分钟会话租约、本轮结束或 agent 释放自动回切、跨会话互斥；也可主动切回 VM。
+- **静默门控**：执行条件不满足（VM 未配置、Hyper-V 不可用等）时，不挂载 CUA 工具、不弹窗、不改动宿主界面，也不会静默回退/切换到宿主 CUA；条件补齐后自动挂载。
 - **VM 自动启停**：首次 CUA 请求时按需启动 VM 并等待 SSH + guest agent；`shutdownOnDisable` 在插件释放时优雅关机。
 - **设置页**：「设置 → CUA 虚拟机」显示状态，并可一键创建「配置 CUA 虚拟机」会话完成体检/配置。
 - **可选的宿主可见窗口**（默认关闭）：设置页打开「VM 可视化」后，在宿主桌面显示 VMConnect 基本会话窗口；支持右下角/左下角固定规格或适配副屏，详见下文。
 - **可逆卸载**：禁用 `cua-windows` 等内置插件的规则写在插件自己的 bundle patch 中；卸载 bundle 后宿主 CUA 自动恢复，无需手工改回配置。
+
+## CUA 模式与任务级宿主切换（0.2.9+）
+
+设置页「设置 → CUA 虚拟机 → CUA 模式」提供三种模式（持久化到 `$DSH_HOME\cua-vm\cua-mode.json`，默认 `auto`）：
+
+| 模式 | 值 | 行为 |
+|---|---|---|
+| **优先 VM CUA，按会话需要自动切换（默认）** | `auto` | 绝大多数任务在隔离 VM 中完成（网页浏览/下载需开启 VM 联网；文件可用共享文件夹同步 host↔guest 指定目录；guest 内应用/文档处理照常）。仅当任务明确需要宿主独有能力时，agent 才调用 `cua_target({ target: "host", reason })` 申请：DSH 弹出确认，用户选择「允许临时切换到宿主 CUA」后才临时切到宿主 `cua-windows`；15 分钟租约，本轮 `turn/end` 或 `agent/disposed` 自动切回 VM；可调用 `cua_target({ target: "vm" })` 主动切回；同一时间只允许一个会话持有宿主租约。 |
+| **仅使用 VM CUA** | `vm` | 任何 CUA 操作都只在隔离 VM 中进行，`cua_target(host)` 被拒绝，绝不切宿主。开启 VM 联网后网页浏览/下载仍可完成；共享文件夹可读写 host↔guest 指定目录；guest 内应用/文档处理照常。只有宿主独有能力会受限或无法完成。 |
+| **手动切换** | `manual` | CUA 指向的环境只由设置页「切到宿主 CUA」/「切回 VM CUA」按钮改变；插件不会按任务、轮末或超时自动切换，`cua_target` 不改变目标。手动按钮仅在此模式下显示。 |
+
+**宿主独有能力**（只有这些场景需要宿主 CUA）：操作宿主 DSH 客户端本身、在宿主 DSH 安装/更新/调试插件、修改宿主侧配置（Hyper-V、宿主系统/代理设置等）、直接操作仅存在于宿主桌面的窗口或未共享到 guest 的宿主路径。
+
+**不需要宿主、应留在 VM 的常见任务**：网页浏览/下载（开启 VM 联网或 guest 代理后）、文档/文件处理、guest 内应用操作，以及通过共享文件夹同步 host↔guest 指定目录的文件读写。不要因为“要读文件/操作浏览器”就切宿主。
+
+切换模式时会先把 CUA 切回 VM 并清理任何自动租约/待确认占位。更细节的配置与验证记录见 [`docs/SETUP.zh.md`](docs/SETUP.zh.md)。
 
 ## 架构
 
 ```
 Host (DSH)
   index.mjs (provider)  ── installCua() ── shared CUA tools / approvals
-        │  SSH stdio (SshChannel)
-  api.mjs  ── /api/cua-vm + one-click setup session
-  client.js ── 设置 → CUA 虚拟机
+        │  ├─ cua-vm provider（VM 后端，默认）── SSH stdio (SshChannel)
+        │  ├─ cua_target 工具 + CUA 模式（auto / vm / manual）+ 用户确认/租约/自动回切
+        │  └─ cua-windows provider（宿主后端，仅 auto 确认后或 manual 手动切换）
+  api.mjs  ── /api/cua-vm + one-click setup session + set-cua-mode / manual-cua-target
+  client.js ── 设置 → CUA 虚拟机（CUA 模式、手动切换、显示、网络、共享文件夹…）
         │
         ▼  ssh.exe  →  guest  bridge.mjs  →  named pipe
 Guest Windows 10 2004+ / Windows 11 VM (interactive session)
-  agent.mjs  ── dsh-cua-windows.exe --serve (single helper service)
+  agent.mjs  ── dsh-cua-windows.exe --serve (single helper service；客户端引用计数)
 ```
 
 - `index.mjs`：注入始终可用的基础服务；在 `ui-cua` 开启时通过可选注入取得 `computerUse`/`cuaEnabled`，门控通过后调用 `installCua`。
 - `api.mjs`：始终加载的设置页 API 与一键配置会话入口（不依赖 CUA 开关）。
-- `client.js`：注册「设置 → CUA 虚拟机」页面。
+- `client.js`：注册「设置 → CUA 虚拟机」页面（CUA 模式、手动切换等）。
+- `lib/cua-mode.mjs`：CUA 模式常量与 `cua-mode.json` 持久化。
 - `lib/ssh-channel.mjs`：自定义 `NativeChannel`，把原生 JSONL 请求经 SSH → guest bridge → agent → helper 透传。
 - `lib/lifecycle.mjs`：Hyper-V 状态、按需 `Start-VM`、等待 SSH/agent、优雅关机。
 - `lib/display.mjs` + `scripts/cua-vm-window.ps1`：可选的 VMConnect 基本会话窗口与显示器枚举/定位。
@@ -216,7 +237,7 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 - **host 浏览器 Profile 导入**：不做；guest 浏览器 profile 自身持久化，在 guest 内登录一次即可保留；不搬运 host 的 cookie/密码/扩展。
 - **host↔guest 剪贴板共享**：不做；guest 内复制粘贴与 CUA `paste(text)` 正常，host 与 guest 剪贴板隔离。跨机文字请发到对话或通过共享文件传递。
 - **语言/输入法/区域格式**：不自动同步；在 guest 内手动设置。
-- **宿主应用/宿主文件**：CUA 仍只操作 guest；host 文件通过共享文件夹显式交换，不能直接浏览 host 磁盘。
+- **宿主应用/宿主文件**：默认（auto 优先 VM / 仅 VM）CUA 只操作 guest，host 文件通过共享文件夹显式交换；只有 auto 模式下经用户确认的临时任务或手动模式切换宿主后，CUA 才可操作宿主桌面应用/文件。
 - `frame-forwarding` / `app-cast` / `cua-animations` 为宿主屏幕预览功能，插件禁用；用「VM 可视化」窗口查看 guest。
 
 ## VM 可视化（宿主窗口，默认关闭）
@@ -237,7 +258,7 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 
 ## 门控与生命周期
 
-- **静默**：`ui-cua` 关闭，或 VM 不存在/Hyper-V 不可访问时，不挂载 CUA 工具、不弹窗、不报会话错误、不回退 host CUA。provider 每 15 秒复检；VM 补齐后自动挂载。
+- **静默**：`ui-cua` 关闭，或 VM 不存在/Hyper-V 不可访问时，不挂载 CUA 工具、不弹窗、不报会话错误、不静默回退/切换到宿主 CUA。provider 每 15 秒复检；VM 补齐后自动挂载。
 - **VM Off 是允许的**：门控通过后首个 CUA 请求自动 `Start-VM`，等待 Running、SSH key 与 `bridge.mjs --ping` 返回 pong 后再开始原生操作。
 - **运行中失效**：已发起但失败的一次 CUA 调用会向模型/会话返回明确错误（例如 `SESSION_LOCKED`、EOF），不会改操作宿主机。
 - **关闭 CUA 开关**：`ui-cua` 关闭 → provider 激活 scope 卸载；设置 API 仍在，方便重新开启或配置。
@@ -281,7 +302,7 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 
 ## 安全说明
 
-- CUA 的目标仅为 guest；host 的窗口、鼠标、键盘、剪贴板不参与 CUA。
+- 默认（auto 优先 VM / 仅 VM）CUA 的目标仅为 guest，host 的窗口、鼠标、键盘、剪贴板不参与 CUA；只有 auto 模式经 `cua_target` 用户确认，或手动模式由用户点击「切到宿主 CUA」后，CUA 才临时改为操作宿主桌面，并在自动模式租约到期/轮末或用户手动切回后回到 guest。不会静默切换宿主。
 - Guest 网络默认为 host-only 内部网段，不提供外网；只有用户在设置页明确打开「允许 VM 访问互联网（NAT）」开关后才会创建宿主 WinNAT 并配置 guest 网关/DNS；关闭开关即恢复 host-only。SSH 仅使用 ed25519 key，`known_hosts` 严格校验；不启用 VM 增强会话/剪贴板共享/RDP。
 - 可选的 guest 代理模式会在宿主创建仅 guest 可访问的 portproxy/防火墙规则；共享文件夹只同步一个明确目录；关闭 guest UAC 会允许 guest 内管理员应用静默提权——这些都需要显式开关，默认关闭。
 - VM 可视化窗口默认关闭；开启后 guest 画面会出现在宿主桌面（截屏/共享会暴露），VMConnect 窗口可交互，且首次显示会抢占一次焦点。
@@ -298,7 +319,9 @@ Guest Windows 10 2004+ / Windows 11 VM (interactive session)
 - 没有额外的 guest 焦点 helper；`FOREGROUND_DENIED` 等由 guest 桌面/策略导致的错误会按原样返回。
 - Guest 锁屏后不会自动解锁；此时 CUA 返回 `SESSION_LOCKED`。
 - `idleShutdownMinutes` 仅在无打开的 CUA channel 时生效，见上。
-- 已在 DSH 0.16.0（Windows 11 host）+ Windows 11 guest 上验证：真实 CUA 启动 ISE / 截图 / typeText、静默门控、自动启停、一键配置会话、卸载后宿主 CUA 恢复、重装后 VM CUA 恢复；以及 VM 可视化的右下角/左下角三种规格与副屏适配窗口定位。更详细的验证与开发记录不在 npm 包内，保留在项目交付记录中。
+- **宿主切换相关**：任务级宿主切换的判断由 agent 依据 system prompt 与 `cua_target` 工具描述完成（不是独立分类器），且 `target:"host"` 始终需要用户确认；只有宿主独有能力才应申请（见上节）。切换会先释放 VM provider、关闭 VM 窗口并按生命周期设置停止 VM，因此宿主任务结束后首次回到 VM 需要按需重新启动（实测切回 provider 约 0.85 秒，guest/窗口恢复数秒到十余秒）。
+- **尚未在真实 desktop 多会话/轮末场景实测的部分**：auto 模式的 `turn/end`/`agent/disposed` 自动回切、15 分钟 TTL 到期回切、跨会话互斥拒绝（实现已具备；0.2.8 只实测了用户确认→切宿主→显式切回→拒绝确认；0.2.9 实测了仅 VM 拒绝、手动切宿主/切回与轮末不自动回切）。
+- 已在 DSH 0.16.0（Windows 11 host）+ Windows 11 guest 上验证：真实 CUA 启动 ISE / 截图 / typeText、静默门控、自动启停、一键配置会话、卸载后宿主 CUA 恢复、重装后 VM CUA 恢复；VM 可视化的右下角/左下角三种规格与副屏适配窗口定位；0.2.8 的 `cua_target` 确认/租约/显式切回/拒绝路径，以及 0.2.9/0.2.10 的三模式（auto / 仅 VM / 手动）与共享文件夹反馈修复。更详细的验证与开发记录不在 npm 包内，保留在项目交付记录中。
 
 ## 截图
 
