@@ -117,8 +117,8 @@ Get-NetIPAddress -InterfaceAlias 'vEthernet (DSH-CUA-Internal)' -AddressFamily I
 
 设置页「CUA 模式」提供三种选择（持久化到状态目录 `cua-mode.json`，默认 `auto`）：
 
-1. **优先 VM CUA，按会话需要自动切换（默认）**：普通任务全部在隔离 VM 中；仅当会话任务明确要求操作宿主 DSH 客户端、安装/更新/调试宿主插件、修改宿主配置，或必须操作宿主桌面应用/文件时，agent 通过 `cua_target({ target: "host", reason })` 申请临时切换；DSH 弹出确认问题（允许临时切换到宿主 CUA / 保持 VM CUA），用户同意后才切宿主。宿主租约 15 分钟 TTL，本轮 `turn/end` 或 `agent/disposed` 自动切回 VM；也可调用 `cua_target({ target: "vm" })` 主动切回；同一时间仅一个会话可持有租约。
-2. **仅使用 VM CUA**：任何 CUA 操作只在隔离 VM 中；`cua_target(host)` 被拒绝，绝不切宿主。宿主相关任务会受限或无法完成，例如操作宿主 DSH 客户端、安装/更新/调试插件、修改宿主配置、操作宿主桌面应用（宿主 Chrome/Excel 等）或读取宿主文件。
+1. **优先 VM CUA，按会话需要自动切换（默认）**：绝大多数任务在隔离 VM 中完成——开启 VM 联网后可浏览网页/下载，使用共享文件夹可读写 host↔guest 同步目录，guest 内应用/文档/文件处理照常。仅当任务明确需要宿主独有能力时，agent 才通过 `cua_target({ target: "host", reason })` 申请临时切换：操作宿主 DSH 客户端本身、在宿主 DSH 安装/更新/调试插件、修改宿主侧配置（Hyper-V、宿主系统/代理等），或直接操作仅存在于宿主桌面的窗口/未共享到 guest 的宿主路径。DSH 弹出确认问题（允许临时切换到宿主 CUA / 保持 VM CUA），用户同意后才切宿主；租约 15 分钟、本轮 `turn/end` 或 `agent/disposed` 自动切回 VM，也可 `cua_target({ target: "vm" })` 主动切回；同一时间仅一个会话可持有租约。
+2. **仅使用 VM CUA**：任何 CUA 操作只在隔离 VM 中；`cua_target(host)` 被拒绝，绝不切宿主。开启 VM 联网后网页浏览/下载仍可完成；共享文件夹可读写 host↔guest 指定目录；guest 内应用/文档处理照常。仅宿主独有能力会受限或无法完成：操作宿主 DSH 客户端本身、在宿主 DSH 安装/更新/调试插件、修改宿主侧配置（Hyper-V、宿主系统/代理等）、直接操作仅存在于宿主桌面的窗口或未共享到 guest 的宿主路径。
 3. **手动切换**：CUA 指向环境只由设置页的「切到宿主 CUA」/「切回 VM CUA」按钮改变；插件不会按任务自动切换、不会轮末或超时自动回切；`cua_target` 不改变目标（会提示用户到设置页手动切换）。切到宿主后 `cua_run_code` 会操作宿主桌面；切换会释放/重装 VM provider，可能关闭 VM 窗口并按生命周期设置关闭 VM。
 
 - 切换模式时会先把 CUA 切回 VM，并清理自动租约/待确认占位；手动按钮只在手动模式下显示。
